@@ -1,0 +1,17 @@
+# Build outputs
+/build/*
+!/build/*.cso
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.pdb
+*.obj
+*.ilk
+*.exe
+
+# Backups and temporary files
+*.bak
+*.tmp
+*.log

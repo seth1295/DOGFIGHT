@@ -1,0 +1,8 @@
+Default idle: Idle F-22 Jet Plane.flac, qubodup, CC0.
+https://freesound.org/people/qubodup/sounds/187734/
+Default power candidate: Jet Engine, m_cel, CC0.
+https://freesound.org/people/m_cel/sounds/534856/
+https://creativecommons.org/publicdomain/zero/1.0/
+Public compressed previews are used unless local input files are specified.
+Local overrides require their own source credits. Operating points are not independently verified.
+Changes: audio decoded, downmixed, resampled, filtered, loop-crossfaded and level-matched.
