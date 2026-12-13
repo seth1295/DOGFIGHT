@@ -76,6 +76,16 @@ struct Mesh {
 inline void block(Mesh& m,V center,V extent,V col){
     Mesh p;p.box({-extent.x,-extent.y,-extent.z},{extent.x,extent.y,extent.z},col);m.append(p,center,0);
 }
+// Static, aircraft-local cannon barrel geometry only. The rear of each barrel
+// overlaps the nose skin; +Z is forward on both fictional jets.
+inline void cannonBarrel(Mesh& m,V cheek,float rearZ,float frontZ,float radius){
+    const V barrel{.23f,.26f,.29f}, muzzle{.035f,.043f,.048f};
+    constexpr int sides=12;
+    m.loft({{rearZ,radius,radius,0},{frontZ,radius,radius,0}},cheek,barrel,sides);
+    // Dark inset face reads as the muzzle without a separate material or effect.
+    m.loft({{frontZ+.001f,radius*.64f,radius*.64f,0},
+            {frontZ+.003f,radius*.64f,radius*.64f,0}},cheek,muzzle,sides);
+}
 // Decorative, non-functional fictional external stores.
 inline void displayStore(Mesh& m,V p,V color){
     m.loft({{-1.3f,.12f,.12f,0},{-.95f,.19f,.19f,0},{.65f,.19f,.19f,0},{1.05f,.10f,.10f,0},{1.34f,.015f,.015f,0}},p,color,20);
@@ -193,6 +203,7 @@ inline Mesh blueJet(){
         m.panel({{s*5.65f,.14f,-1.65f},{s*6.4f,.14f,-2.30f},{s*6.1f,.14f,-2.65f},{s*5.35f,.14f,-2.02f}}, {0,.012f,0},white);
     }
     displayStore(m,{0,-1.43f,-1.3f},white);
+    cannonBarrel(m,{.48f,-.22f,0},6.25f,7.85f,.125f);
     return m;
 }
 inline Mesh redJet(){
@@ -216,6 +227,7 @@ inline Mesh redJet(){
         m.panel({{s*4.8f,.07f,-4.3f},{s*5.55f,.07f,-5.2f},{s*5.17f,.07f,-5.50f},{s*4.4f,.07f,-4.6f}}, {0,.012f,0},white);
     }
     displayStore(m,{0,-1.55f,-1.7f},white);
+    cannonBarrel(m,{.43f,-.22f,0},5.92f,7.70f,.125f);
     return m;
 }
 inline Mesh buildCockpitGlass(int selected=-1){
