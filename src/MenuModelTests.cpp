@@ -14,6 +14,8 @@ static void testSurfaceLabels(){
  assert(std::wstring(names[RollRight])==L"Roll right (ailerons)");
  assert(std::wstring(names[YawLeft])==L"Yaw left (rudder)");
  assert(std::wstring(names[YawRight])==L"Yaw right (rudder)");
+ assert(std::wstring(names[Increase])==L"Throttle increase (all)");
+ assert(std::wstring(names[Decrease])==L"Throttle decrease (all)");
 }
 static void testBindingPages(){
  Model m;Snapshot s;Device d;d.id="test-hotas";d.name=L"X56 H.O.T.A.S. Throttle (HID)";d.axes={.2f,.8f};d.buttons={0,0};s.devices.push_back(d);m.selected=d.id;m.go(Page::Controls);
@@ -36,7 +38,7 @@ static void testBindingPages(){
    assert(!hasHit(m,38)&&!hasHit(m,39)); // Axis bindings no longer require paging.
   }else{
    for(auto a:general)assert(hasHit(m,100+a));
-   assert(!hasHit(m,35));
+   assert(!hasHit(m,35));assert(hasHit(m,40));
   }
   for(auto h:m.hits)assert(h.r.y+h.r.h<=Height);
   for(auto& dr:m.draws)assert(dr.r.y+dr.r.h<=Height);
@@ -45,6 +47,8 @@ static void testBindingPages(){
    for(Action a:{Increase,Decrease,LeftIncrease,LeftDecrease,RightIncrease,RightDecrease})
     assert(hasHit(m,100+a));
    for(Action a:general)assert(!hasHit(m,100+a));
+   click(m,s,40);m.layout(s);assert(m.bindingOffset==0&&hasHit(m,100+Camera));
+   click(m,s,39);m.layout(s);assert(m.bindingOffset==7&&hasHit(m,100+Increase));
    click(m,s,38);m.layout(s);
   }
  }

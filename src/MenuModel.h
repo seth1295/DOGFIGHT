@@ -34,7 +34,7 @@ inline bool blueThrottle(Action a){return a==LeftIncrease||a==LeftDecrease||a==L
 inline bool bindingConflict(Action a,Action b){return !retired(a)&&!retired(b)&&!((redThrottle(a)&&blueThrottle(b))||(blueThrottle(a)&&redThrottle(b)));}
 inline bool isAxis(Action a){return a==ThrottleAxis||a==LookX||a==LookY||a==LeftAxis||a==RightAxis||a==PitchAxis||a==RollAxis||a==YawAxis;}
 static_assert(ThrottleAxis==6 && LookY==8 && LeftIncrease==9);
-inline constexpr const wchar_t* names[]={L"Select blue aircraft",L"Select red aircraft",L"Cockpit / chase view",L"Red throttle increase",L"Red throttle decrease",L"Toggle VSync",L"Red throttle axis",L"Camera look horizontal",L"Camera look vertical",L"Blue left throttle increase",L"Blue left throttle decrease",L"Blue left throttle axis",L"Blue right throttle increase",L"Blue right throttle decrease",L"Blue right throttle axis",L"Pitch (elevator)",L"Roll (ailerons)",L"Yaw (rudder)",L"Pitch down (elevator)",L"Pitch up (elevator)",L"Roll left (ailerons)",L"Roll right (ailerons)",L"Yaw left (rudder)",L"Yaw right (rudder)"};
+inline constexpr const wchar_t* names[]={L"Select blue aircraft",L"Select red aircraft",L"Cockpit / chase view",L"Throttle increase (all)",L"Throttle decrease (all)",L"Toggle VSync",L"Red throttle axis",L"Camera look horizontal",L"Camera look vertical",L"Blue left throttle increase",L"Blue left throttle decrease",L"Blue left throttle axis",L"Blue right throttle increase",L"Blue right throttle decrease",L"Blue right throttle axis",L"Pitch (elevator)",L"Roll (ailerons)",L"Yaw (rudder)",L"Pitch down (elevator)",L"Pitch up (elevator)",L"Roll left (ailerons)",L"Roll right (ailerons)",L"Yaw left (rudder)",L"Yaw right (rudder)"};
 struct Bind { int kind=0,index=0,value=0; bool invert=false; }; // 0 none, 1 key, 2 button, 3 hat, 4 axis
 inline bool same(Bind a,Bind b){return a.kind==b.kind&&a.index==b.index&&a.value==b.value;}
 // Device-level processing. Input and output are normalized to [0,1].
@@ -202,12 +202,12 @@ struct Model {
         if(page==Page::Graphics){text({470,66,720,70},L"Graphics",42,0xF0F6FC,true);row(170,L"Vertical sync",cfg.vsync?L"On":L"Off",10);row(238,L"Frame limit",cfg.cap?std::to_wstring(cfg.cap)+L" FPS":L"Unlimited",11);row(306,L"Vertical field of view",std::to_wstring(cfg.fov)+L" degrees",12);text({488,390,690,70},L"Internal resolution: 1280 x 720 (current renderer)",20,0x9EADBE);return;}
         if(page==Page::Audio){text({470,66,720,70},L"Audio",42,0xF0F6FC,true);row(170,L"Master volume",std::to_wstring(cfg.master)+L"%",20);row(238,L"Engine volume",std::to_wstring(cfg.engine)+L"%",21);row(306,L"Cockpit volume",std::to_wstring(cfg.cockpit)+L"%",22);text({488,390,690,70},L"Click a value to cycle through volume levels.",20,0x9EADBE);return;}
         if(page==Page::Controls){
-            text({470,38,720,58},axisBindingsPage?L"Axis bindings":L"General bindings",38,0xF0F6FC,true);
+            text({470,38,720,58},axisBindingsPage?L"Axis bindings":(bindingOffset?L"Throttle bindings":L"General bindings"),38,0xF0F6FC,true);
             std::wstring name=L"Keyboard";if(selected!="keyboard"){auto d=device(s,selected);name=d?d->name:L"Disconnected device";}
             button({470,104,510,48},name,30,true);button({992,104,206,48},L"Select device",30);
             text({478,156,710,36},capture>=0?(axisBindingsPage?L"Move a physical axis. Esc cancels.":L"Press a button or key. Esc cancels."):(axisBindingsPage?L"Click to assign an axis. I = invert axis, X = clear.":L"Click to assign a button or key. X = clear."),18,0x9EADBE);
             button({48,464,298,50},L"Axis bindings",36,axisBindingsPage);
-            button({48,524,298,50},L"General bindings",37,!axisBindingsPage);if(!axisBindingsPage){button({48,584,298,50},L"Previous bindings",38);button({48,644,298,50},L"Next bindings",39);}
+            button({48,524,298,50},L"General bindings",37,!axisBindingsPage);if(!axisBindingsPage){button({48,584,298,50},L"Flight controls",38,bindingOffset==0);button({48,644,298,50},L"Throttle controls",39,bindingOffset==7);}
             auto& arr=cfg.bindings[selected];
             const Action general[]={PitchForward,PitchAft,RollLeft,RollRight,YawLeft,YawRight,Camera,Increase,Decrease,LeftIncrease,LeftDecrease,RightIncrease,RightDecrease};
             const Action axes[]={PitchAxis,RollAxis,YawAxis,ThrottleAxis,LeftAxis,RightAxis,LookX,LookY};
@@ -218,11 +218,12 @@ struct Model {
             }else{
                 for(int j=0;j<count;++j){Action a=actions[bindingOffset+j];float y=201.f+45*j;box({470,y,728,41},0x172432);text({483,y,306,41},names[a],18);button({790,y+2,288,37},capture==a?L"Waiting for input...":bindingText(arr[a]),100+a,capture==a);if(axisBindingsPage&&arr[a].kind==4)button({1085,y+2,55,37},L"I",300+a,arr[a].invert);button({1145,y+2,53,37},L"X",200+a);}
                 if(axisBindingsPage){if(auto d=device(s,selected);d&&!d->axes.empty())button({470,574,350,50},L"Configure axes",35);else text({483,574,690,46},L"Connect the selected device to configure its axes.",18,0x9EADBE);}
+                else button({470,540,418,48},bindingOffset?L"Back to flight controls":L"Throttle controls (6)  >>",40);
             }
             if(selecting){hits.clear();box({456,160,756,485},0x101D2B);text({477,168,710,40},L"Connected input devices",22,0xF0F6FC,true);std::vector<std::wstring> labels{L"Keyboard"};for(auto& d:s.devices)labels.push_back(d.name);int last=std::min(int(labels.size()),deviceOffset+6);for(int i=deviceOffset;i<last;++i)button({477,214.f+50.f*(i-deviceOffset),700,44},labels[i],400+i);button({477,540,135,48},L"Previous",32);button({622,540,135,48},L"Next",33);button({1038,540,139,48},L"Cancel",34);}
         }
     }
-    int click(float x,float y,const Snapshot& s){for(auto h:hits)if(h.r.contains(x,y)){int id=h.id;dirty=true;if(page==Page::Axes)return axisClick(id,s);if(id==35){axisIndex=axisOffset=xyX=0;xyY=1;go(Page::Axes);}else if(id==36||id==37){axisBindingsPage=(id==36);bindingOffset=0;capture=-1;selecting=false;notice.clear();}else if(id==38){bindingOffset=std::max(0,bindingOffset-(axisBindingsPage?5:7));}else if(id==39){bindingOffset=std::min(axisBindingsPage?5:7, bindingOffset+(axisBindingsPage?5:7));}else if(id==1)go(Page::Play);else if(page==Page::Play&&id>=50&&id<=63){
+    int click(float x,float y,const Snapshot& s){for(auto h:hits)if(h.r.contains(x,y)){int id=h.id;dirty=true;if(page==Page::Axes)return axisClick(id,s);if(id==35){axisIndex=axisOffset=xyX=0;xyY=1;go(Page::Axes);}else if(id==36||id==37){axisBindingsPage=(id==36);bindingOffset=0;capture=-1;selecting=false;notice.clear();}else if(id==38||id==39||id==40){bindingOffset=id==38?0:id==39?7:(bindingOffset?0:7);capture=-1;notice.clear();}else if(id==1)go(Page::Play);else if(page==Page::Play&&id>=50&&id<=63){
             if(id==50||id==51){playSetup.team=id==50?Team::Blue:Team::Red;situationOpen=false;}
             else if(id==52){situationOpen=!situationOpen;}
             else if(id==55&&!situationOpen&&canStart()){go(Page::Playing);}
@@ -239,16 +240,21 @@ struct ThrottleChannels {
     float both=.25f,left=.25f,right=.25f;
     void update(const Model& m,const Snapshot& s,float dt,int selectedAircraft){
         const float step=std::clamp(dt,0.f,.1f)*.55f;
-        auto channel=[&](float previous,Action axis,Action inc,Action dec){
+        // Shared controls (Shift/Ctrl by default) work for either aircraft.
+        // Blue's independent engine bindings remain available for fine control;
+        // a physical throttle axis takes priority over keyboard increments.
+        auto channel=[&](float previous,Action axis,Action inc,Action dec,bool shared){
             float v=0;
             if(m.axis(axis,s,v))return std::clamp(v,0.f,1.f);
-            return std::clamp(previous+step*(float(m.down(inc,s))-float(m.down(dec,s))),0.f,1.f);
+            const bool up=m.down(inc,s)||(shared&&m.down(Increase,s));
+            const bool down=m.down(dec,s)||(shared&&m.down(Decrease,s));
+            return std::clamp(previous+step*(float(up)-float(down)),0.f,1.f);
         };
         if(selectedAircraft==0){
-            left=channel(left,LeftAxis,LeftIncrease,LeftDecrease);
-            right=channel(right,RightAxis,RightIncrease,RightDecrease);
+            left=channel(left,LeftAxis,LeftIncrease,LeftDecrease,true);
+            right=channel(right,RightAxis,RightIncrease,RightDecrease,true);
         }else{
-            both=channel(both,ThrottleAxis,Increase,Decrease);
+            both=channel(both,ThrottleAxis,Increase,Decrease,false);
         }
     }
 };
