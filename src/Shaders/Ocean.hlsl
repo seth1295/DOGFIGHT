@@ -35,6 +35,7 @@ cbuffer OceanCB : register(b0)
 };
 
 #include "Wake.hlsli"
+#include "HorizonAtmosphere.hlsli"
 
 struct VSIn
 {
@@ -237,30 +238,31 @@ float4 PSMain(VSOut p) : SV_Target
         color = lerp(color, foamColor * (0.9 + 0.25 * c3), white * 0.95);
     }
 
-    // Aerial fog into the horizon colour (also hides the mesh edge)
+    // Preserve the near-field water colour and wake. Only the distant water
+    // dissolves into the exact SAME display-space sky as the background pass.
+    // Blending after ocean tone mapping avoids a gamma/tonemap seam.
     float fog = 1.0 - exp(-dist * gFogDensity);
     float3 horizonDir = normalize(float3(-V.x, 0.0, -V.z) + float3(0.0, 1e-4, 0.0));
     color = lerp(color, OceanSky(horizonDir), fog);
-
-    return float4(OceanOutput(color), 1.0);
+    float3 waterDisplay = OceanOutput(color);
+    float horizonFade = smoothstep(10000.0, 80000.0, dist);
+    float3 skyDisplay = HorizonAtmosphere(normalize(p.relPos), gSunDir, gSunColor);
+    return float4(lerp(waterDisplay, skyDisplay, horizonFade), 1.0);
 }
 
-// ---------------------------------------------------------------- optional sky pass (fullscreen tri)
+// ---------------------------------------------------------------- fullscreen sky pass: SAME source and horizon atmosphere as water
 struct SkyOut { float4 pos : SV_Position; float3 ray : TEXCOORD0; };
 
 SkyOut VSSky(uint id : SV_VertexID)
 {
     float2 ndc = float2((id << 1) & 2, id & 2) * 2.0 - 1.0;
     SkyOut o;
-    o.pos = float4(ndc, 1.0, 1.0);   // z = far (standard depth). Use z = 0 for reversed-Z.
+    o.pos = float4(ndc, 0.0, 1.0);   // reverse-Z far depth; sky PSO has depth testing disabled.
     o.ray = gCamForward.xyz + gCamRight.xyz * ndc.x + gCamUp.xyz * ndc.y;
     return o;
 }
 
 float4 PSSky(SkyOut p) : SV_Target
 {
-    float3 d = normalize(p.ray);
-    float3 col = OceanSky(d);
-    col += gSunColor * 8.0 * smoothstep(0.99993, 0.99997, dot(d, gSunDir));
-    return float4(OceanOutput(col), 1.0);
+    return float4(HorizonAtmosphere(normalize(p.ray), gSunDir, gSunColor), 1.0);
 }

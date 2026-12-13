@@ -367,8 +367,10 @@ int main() {
     // Ocean shaders compile from shaders/Ocean.hlsl (+ Wake.hlsli), so edits always take effect.
     const auto oceanVS = dogshaders::Compile(L"Ocean.hlsl", "VSMain", "vs_5_0");
     const auto oceanPS = dogshaders::Compile(L"Ocean.hlsl", "PSMain", "ps_5_0");
-    const auto hskyVS  = LoadBinary("build/hsky_vs.cso");
-    const auto hskyPS  = LoadBinary("build/hsky_ps.cso");
+    // One shader source owns both passes and their shared atmosphere model.
+    // These remain distinct DX12 draw calls because sky and water use different geometry/depth states.
+    const auto hskyVS  = dogshaders::Compile(L"Ocean.hlsl", "VSSky", "vs_5_0");
+    const auto hskyPS  = dogshaders::Compile(L"Ocean.hlsl", "PSSky", "ps_5_0");
 
     std::cerr<<"[BOOT] Shader assets loaded\n";
     // Ocean PSO
@@ -403,8 +405,8 @@ int main() {
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC hskyPsoDesc{};
     hskyPsoDesc.pRootSignature = oceanRootSig.Get();
-    hskyPsoDesc.VS = { hskyVS.data(), hskyVS.size() };
-    hskyPsoDesc.PS = { hskyPS.data(), hskyPS.size() };
+    hskyPsoDesc.VS = { hskyVS->GetBufferPointer(), hskyVS->GetBufferSize() };
+    hskyPsoDesc.PS = { hskyPS->GetBufferPointer(), hskyPS->GetBufferSize() };
     hskyPsoDesc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     hskyPsoDesc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     hskyPsoDesc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;

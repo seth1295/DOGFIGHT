@@ -16,6 +16,8 @@ cbuffer OceanCB : register(b0) {
     float4   camForward;
 };
 
+#include "HorizonAtmosphere.hlsli"
+
 struct VSOut {
     float4 pos : SV_Position;
     float2 uv  : TEXCOORD0;
@@ -38,21 +40,5 @@ float4 PSMain(VSOut i) : SV_Target {
         ndc.y * camUp.xyz
     );
 
-    if (rayDir.y <= 0.0) {
-        return float4(0.0, 0.0, 0.0, 1.0);
-    }
-
-    float t = saturate(pow(rayDir.y, 0.45));
-    float3 horizonCol = float3(0.26, 0.44, 0.68);
-    float3 zenithCol  = float3(0.03, 0.10, 0.26);
-    float3 sky = lerp(horizonCol, zenithCol, t);
-
-    float3 sDir = normalize(sunDir);
-    float sunAmt = max(dot(rayDir, sDir), 0.0);
-    sky += sunColor * pow(sunAmt, 256.0) * 0.35;
-    sky += sunColor * smoothstep(0.9992, 0.9997, sunAmt) * 4.0;
-
-    // Basic sRGB gamma for UNORM backbuffer
-    sky = pow(max(sky, 0.0), 1.0 / 2.2);
-    return float4(sky, 1.0);
+    return float4(HorizonAtmosphere(rayDir, sunDir, sunColor), 1.0);
 }
