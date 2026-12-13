@@ -14,9 +14,18 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <filesystem>
 #include "ocean/OceanCPU.h"
+#include "ShaderLoader.h"
 #include "JetShowcase.h"
+#include "ships/MeridianRenderer.h"
+#include "ships/MeridianOrbitCamera.h"
+#include "flight/FlightDynamics.h"
+#include "flight/FlightTrace.h"
 #include "JetEngineAudio.h"
+#include "GameInputBackend.h"
+#include "NativeMenu.h"
+#include <thread>
 
 using Microsoft::WRL::ComPtr;
 using namespace DirectX;
@@ -32,25 +41,7 @@ struct HudVertex {
     float r, g, b, a;
 };
 
-static const char* kHudShaderSource = R"(
-struct VSIn {
-    float2 pos   : POSITION;
-    float4 color : COLOR;
-};
-struct PSIn {
-    float4 pos   : SV_POSITION;
-    float4 color : COLOR;
-};
-PSIn VSMain(VSIn input) {
-    PSIn o;
-    o.pos = float4(input.pos, 0.0f, 1.0f);
-    o.color = input.color;
-    return o;
-}
-float4 PSMain(PSIn input) : SV_TARGET {
-    return input.color;
-}
-)";
+// HUD HLSL source: src/Shaders/Hud.hlsl
 
 // Minimal 5x7 uppercase/numeric bitmap font (each row is 5 bits, MSB on left)
 static const uint8_t* GetGlyph5x7(char c) {
@@ -161,50 +152,16 @@ struct InputState {
 
 static InputState gInput;
 
+static bool menuClick=false;
+static POINT menuPoint{};
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    switch (msg) {
-        case WM_KEYDOWN:
-            if (wParam == VK_ESCAPE) {
-                PostQuitMessage(0);
-                return 0;
-            }
-            if (wParam == 'V' && !(lParam & (1 << 30))) {
-                gInput.vsync = !gInput.vsync;
-                return 0;
-            }
-            break;
-        case WM_RBUTTONDOWN:
-            gInput.rmbDown = true;
-            gInput.lastMouseX = GET_X_LPARAM(lParam);
-            gInput.lastMouseY = GET_Y_LPARAM(lParam);
-            SetCapture(hwnd);
-            return 0;
-        case WM_RBUTTONUP:
-            gInput.rmbDown = false;
-            ReleaseCapture();
-            return 0;
-        case WM_MOUSEMOVE:
-            if (gInput.rmbDown) {
-                int mx = GET_X_LPARAM(lParam);
-                int my = GET_Y_LPARAM(lParam);
-                gInput.mouseDeltaX += static_cast<float>(mx - gInput.lastMouseX);
-                gInput.mouseDeltaY += static_cast<float>(my - gInput.lastMouseY);
-                gInput.lastMouseX = mx;
-                gInput.lastMouseY = my;
-            }
-            return 0;
-        case WM_MOUSEWHEEL: {
-            const float notches = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA;
-            gInput.baseSpeed = std::clamp(gInput.baseSpeed * std::pow(1.25f, notches), 10.0f, 5000.0f);
-            return 0;
-        }
-        case WM_DESTROY:
-            PostQuitMessage(0);
-            return 0;
+    switch(msg) {
+        case WM_LBUTTONDOWN: menuPoint={GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)};menuClick=true;return 0;
+        case WM_KILLFOCUS: menuClick=false;break;
+        case WM_DESTROY: PostQuitMessage(0);return 0;
     }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
+    return DefWindowProcW(hwnd,msg,wParam,lParam);
 }
-
 static void CheckHR(HRESULT hr, const char* step) {
     if (FAILED(hr)) {
         std::cerr << "[DX12 Error] " << step << " (HRESULT 0x" << std::hex << hr << ")\n";
@@ -214,6 +171,16 @@ static void CheckHR(HRESULT hr, const char* step) {
 
 static std::vector<uint8_t> LoadBinary(const char* path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file) {
+        // Runtime shader assets are packaged beside Dogfight.exe; do not rely on the shell's current directory.
+        wchar_t executablePath[MAX_PATH]{};
+        if (GetModuleFileNameW(nullptr, executablePath, MAX_PATH) != 0) {
+            const auto packaged = std::filesystem::path(executablePath).parent_path()
+                / L"shaders" / std::filesystem::path(path).filename();
+            file.clear();
+            file.open(packaged, std::ios::binary | std::ios::ate);
+        }
+    }
     if (!file) {
         std::cerr << "[Error] Failed to open shader: " << path << "\n";
         std::exit(-1);
@@ -246,6 +213,7 @@ static ComPtr<ID3D12Resource> CreateUploadBuffer(ID3D12Device* device, UINT64 si
 }
 
 int main() {
+    std::cerr<<"[BOOT] Main entered\n";
     HINSTANCE hInstance = GetModuleHandleW(nullptr);
 
     WNDCLASSEXW wc{};
@@ -266,6 +234,7 @@ int main() {
         rect.right - rect.left, rect.bottom - rect.top,
         nullptr, nullptr, hInstance, nullptr);
     ShowWindow(hwnd, SW_SHOW);
+    std::cerr<<"[BOOT] Window shown\n";
 
 #if defined(_DEBUG)
     ComPtr<ID3D12Debug> debugController;
@@ -275,20 +244,25 @@ int main() {
     }
 #endif
 
+    std::cerr<<"[BOOT] DX12 debug-layer selection complete\n";
     UINT dxgiFactoryFlags = 0;
 #if defined(_DEBUG)
     dxgiFactoryFlags |= DXGI_CREATE_FACTORY_DEBUG;
 #endif
 
     ComPtr<IDXGIFactory6> factory;
+    std::cerr<<"[BOOT] Creating DXGI factory\n";
     CheckHR(CreateDXGIFactory2(dxgiFactoryFlags, IID_PPV_ARGS(&factory)), "CreateDXGIFactory2");
+    std::cerr<<"[BOOT] DXGI factory ready\n";
 
     ComPtr<IDXGIAdapter1> adapter;
     CheckHR(factory->EnumAdapterByGpuPreference(
         0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)), "EnumAdapterByGpuPreference");
 
     ComPtr<ID3D12Device> device;
+    std::cerr<<"[BOOT] Creating D3D12 device\n";
     CheckHR(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "D3D12CreateDevice");
+    std::cerr<<"[BOOT] D3D12 device ready\n";
 
     // Command Queue
     D3D12_COMMAND_QUEUE_DESC queueDesc{};
@@ -310,6 +284,7 @@ int main() {
     CheckHR(factory->CreateSwapChainForHwnd(
         commandQueue.Get(), hwnd, &swapDesc, nullptr, nullptr, &swapChain1), "CreateSwapChainForHwnd");
     factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+    std::cerr<<"[BOOT] Swapchain ready\n";
 
     ComPtr<IDXGISwapChain3> swapChain;
     CheckHR(swapChain1.As(&swapChain), "SwapChain3");
@@ -394,6 +369,7 @@ int main() {
     const auto hskyVS  = LoadBinary("build/hsky_vs.cso");
     const auto hskyPS  = LoadBinary("build/hsky_ps.cso");
 
+    std::cerr<<"[BOOT] Shader assets loaded\n";
     // Ocean PSO
     D3D12_INPUT_ELEMENT_DESC oceanLayout[] = {
         { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT,       0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,   0 },
@@ -420,7 +396,9 @@ int main() {
     oceanPsoDesc.SampleDesc.Count = 1;
 
     ComPtr<ID3D12PipelineState> oceanPso;
+    std::cerr<<"[BOOT] Creating ocean PSO\n";
     CheckHR(device->CreateGraphicsPipelineState(&oceanPsoDesc, IID_PPV_ARGS(&oceanPso)), "CreateOceanPSO");
+    std::cerr<<"[BOOT] Ocean PSO ready\n";
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC hskyPsoDesc{};
     hskyPsoDesc.pRootSignature = oceanRootSig.Get();
@@ -442,8 +420,8 @@ int main() {
 
     // HUD Shaders & PSO (alpha blended, depth off)
     ComPtr<ID3DBlob> hudVS, hudPS;
-    CheckHR(D3DCompile(kHudShaderSource, std::strlen(kHudShaderSource), nullptr, nullptr, nullptr, "VSMain", "vs_5_0", 0, 0, &hudVS, &errBlob), "CompileHudVS");
-    CheckHR(D3DCompile(kHudShaderSource, std::strlen(kHudShaderSource), nullptr, nullptr, nullptr, "PSMain", "ps_5_0", 0, 0, &hudPS, &errBlob), "CompileHudPS");
+    hudVS = dogshaders::Compile(L"Hud.hlsl", "VSMain", "vs_5_0", 0);
+    hudPS = dogshaders::Compile(L"Hud.hlsl", "PSMain", "ps_5_0", 0);
 
     D3D12_INPUT_ELEMENT_DESC hudLayout[] = {
         { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT,       0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
@@ -476,15 +454,53 @@ int main() {
     ComPtr<ID3D12PipelineState> hudPso;
     CheckHR(device->CreateGraphicsPipelineState(&hudPsoDesc, IID_PPV_ARGS(&hudPso)), "CreateHudPSO");
 
+    std::cerr<<"[BOOT] DX12 ocean/HUD pipelines ready\n";
+    dogui::NativeMenu nativeMenu;
+    nativeMenu.initialize(device.Get());
+    std::cerr<<"[BOOT] NativeMenu ready\n";
+    dogui::InputBackend inputBackend;
+    std::cerr<<"[BOOT] Initializing GameInput\n";
+    if(!inputBackend.initialize()) {
+        MessageBoxW(hwnd,L"Microsoft GameInput initialization failed. Check the application-local GameInput runtime.",L"DOGFIGHT",MB_OK|MB_ICONERROR);
+        return 1;
+    }
+    dogui::Model menu;
+    dogui::Snapshot inputSnapshot;
+    std::wstring appdata(32768,L'\0');
+    DWORD pathLength=GetEnvironmentVariableW(L"LOCALAPPDATA",appdata.data(),static_cast<DWORD>(appdata.size()));
+    if(!pathLength||pathLength>=appdata.size()) { MessageBoxW(hwnd,L"LOCALAPPDATA unavailable.",L"DOGFIGHT",MB_OK|MB_ICONERROR);return 1; }
+    appdata.resize(pathLength);
+    const auto settingsPath=std::filesystem::path(appdata)/L"DOGFIGHT"/L"settings.txt";
+    menu.cfg.load(settingsPath);
+    std::cerr<<"[BOOT] GameInput and settings ready\n";
+    gInput.vsync=menu.cfg.vsync;
+    bool previousEsc=false,previousSync=false;
+    auto lastAxisRefresh=std::chrono::steady_clock::time_point{};
+    std::vector<std::string> previousDevices;
     jetshowcase::Scene jetShowcase;
     float showcaseThrottle = 0.25f;
+    dogui::ThrottleChannels throttleChannels;
     jetengineaudio::EngineAudio showcaseAudio;
     showcaseAudio.Initialize();
+    std::cerr<<"[BOOT] Initializing jet scene\n";
     jetShowcase.Initialize(device.Get(), oceanPsoDesc);
+    std::cerr<<"[BOOT] Jet scene ready\n";
+    // MERIDIAN: real-scale closed-hatch Blender vessel; non-destructive asset import.
+    meridian::Renderer shipRenderer;
+    {
+        wchar_t exePath[MAX_PATH]{};
+        GetModuleFileNameW(nullptr,exePath,MAX_PATH);
+        const auto shipPath=std::filesystem::path(exePath).parent_path()
+            / L"ships" / L"meridian" / L"meridian.shipmesh";
+        std::cerr<<"[BOOT] Initializing MERIDIAN renderer\n";
+        shipRenderer.Initialize(device.Get(),oceanPsoDesc,shipPath);
+        std::cerr<<"[BOOT] MERIDIAN renderer ready\n";
+    }
     ComPtr<ID3D12GraphicsCommandList> commandList;
     CheckHR(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, commandAllocator.Get(), oceanPso.Get(), IID_PPV_ARGS(&commandList)), "CreateCommandList");
     CheckHR(commandList->Close(), "Close CommandList");
 
+    std::cerr<<"[BOOT] Command list ready\n";
     // Ocean Buffers
     ocean::Waves waves;
     waves.Generate(12.0f, 3.6f, 1.0f);
@@ -546,12 +562,21 @@ int main() {
     float yaw = 0.0f;
     float pitch = -0.24f;
     bool showcaseCockpit=false;
-    int showcaseJet=0;
-    bool prevF1=false,prevF2=false,prevC=false,firstShowcaseView=true;
+    int showcaseJet=0; // Set only when a menu session starts.
+    dogflight::Dynamics flight;
+    dogflight::State flightState;
+    dogflight::FlightTrace flightTrace;
+    meridian::FloatState shipState;
+    meridian::OrbitCamera shipOrbit;
+    bool shipCamera=false,previousShipCameraKey=false;
+    wchar_t executableName[MAX_PATH]{};
+    GetModuleFileNameW(nullptr,executableName,MAX_PATH);
+    const std::string flightAssetRoot=(std::filesystem::path(executableName).parent_path()/L"jsbsim").string();
+    bool prevC=false,firstShowcaseView=true;
 
-    const float fovY = XMConvertToRadians(60.0f);
+    float fovY = XMConvertToRadians(float(menu.cfg.fov));
     const float aspect = static_cast<float>(kWidth) / static_cast<float>(kHeight);
-    const float tanHalfFov = std::tan(fovY * 0.5f);
+    float tanHalfFov = std::tan(fovY * 0.5f);
     // Projection is calculated per frame.
 
     const XMVECTOR sunDirVec = XMVector3Normalize(XMVectorSet(0.25f, 0.28f, 0.93f, 0.0f));
@@ -573,9 +598,11 @@ int main() {
     D3D12_VIEWPORT viewport{ 0.0f, 0.0f, static_cast<float>(kWidth), static_cast<float>(kHeight), 0.0f, 1.0f };
     D3D12_RECT scissorRect{ 0, 0, static_cast<LONG>(kWidth), static_cast<LONG>(kHeight) };
 
-    std::cout << "[DX12] F1 = Blue | F2 = Red | C = Cockpit/Chase | RMB+Mouse = Look | Shift/Ctrl = Throttle +/- | V = VSync | ESC = Exit\n";
+    std::cout << "[DX12] C = Cockpit/Chase | RMB+Mouse = Look | Shift/Ctrl = Throttle +/- | V = VSync | ESC = Menu\n";
 
+    std::cerr<<"[BOOT] Entering main render/input loop\n";
     MSG msg{};
+    bool firstMenuTrace=true;
     while (msg.message != WM_QUIT) {
         if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
@@ -588,6 +615,52 @@ int main() {
         lastFrameTime = now;
         const double timeSec = std::chrono::duration<double>(now - startTime).count();
 
+        const bool gameplayFocused=GetForegroundWindow()==hwnd;
+        if(firstMenuTrace)std::cerr<<"[BOOT] Polling GameInput for first frame\n";
+        inputBackend.poll(inputSnapshot,gameplayFocused);
+        if(firstMenuTrace)std::cerr<<"[BOOT] GameInput first poll returned\n";
+        std::vector<std::string> ids; for(const auto& d:inputSnapshot.devices)ids.push_back(d.id);
+        if(ids!=previousDevices){previousDevices=std::move(ids);menu.dirty=true;}
+        bool esc=inputSnapshot.keys[VK_ESCAPE];
+        if(esc&&!previousEsc)menu.back();
+        previousEsc=esc;
+        if(menu.page!=dogui::Page::Playing){
+            flightTrace.End();
+            if(firstMenuTrace)std::cerr<<"[BOOT] Menu state/layout\n";
+            if(menu.dirty)menu.layout(inputSnapshot);
+            if(menuClick){RECT cr{};GetClientRect(hwnd,&cr);if(cr.right>0&&cr.bottom>0){int result=menu.click(float(menuPoint.x)*kWidth/float(cr.right),float(menuPoint.y)*kHeight/float(cr.bottom),inputSnapshot);if(result==3){PostQuitMessage(0);menuClick=false;continue;}}}
+            menuClick=false;
+            menu.pollCapture(inputSnapshot);
+            // Live visual feedback, independent of assignment capture or flight physics.
+            if(menu.page==dogui::Page::Axes && now-lastAxisRefresh>=std::chrono::milliseconds(33)){
+                menu.dirty=true;
+                lastAxisRefresh=now;
+            }
+            if(menu.changed){if(!menu.cfg.save(settingsPath))menu.notice=L"Could not save settings.";menu.changed=false;menu.dirty=true;}
+            if(menu.page!=dogui::Page::Playing){
+                showcaseAudio.SetVolumes(0.f,1.f,1.f);
+                gInput.vsync=menu.cfg.vsync;
+                if(menu.dirty){menu.layout(inputSnapshot);nativeMenu.rasterize(menu.draws);menu.dirty=false;}
+                if(firstMenuTrace)std::cerr<<"[BOOT] Menu rasterization ready\n";
+                CheckHR(commandAllocator->Reset(),"Reset menu allocator");
+                CheckHR(commandList->Reset(commandAllocator.Get(),nullptr),"Reset menu command list");
+                nativeMenu.copy(commandList.Get(),renderTargets[frameIndex].Get());
+                CheckHR(commandList->Close(),"Close menu command list");
+                ID3D12CommandList* menuLists[]={commandList.Get()};commandQueue->ExecuteCommandLists(1,menuLists);
+                if(firstMenuTrace)std::cerr<<"[BOOT] First menu command list submitted\n";
+                CheckHR(swapChain->Present(gInput.vsync?1:0,0),"Present menu");
+                if(firstMenuTrace)std::cerr<<"[BOOT] First menu Present completed\n";
+                waitForGpu();
+                if(firstMenuTrace){std::cerr<<"[BOOT] First menu frame complete\n";firstMenuTrace=false;}
+                std::this_thread::sleep_until(now+std::chrono::milliseconds(16));
+                previousSync=false;prevC=false;firstShowcaseView=true;fpsAccum=0;fpsFrames=0;
+                continue;
+            }
+        }
+        // Leave the pointer event available to in-game HUD controls below.
+        gInput.vsync=menu.cfg.vsync;
+        fovY=XMConvertToRadians(float(menu.cfg.fov));tanHalfFov=std::tan(fovY*.5f);
+        showcaseAudio.SetVolumes(menu.cfg.master*.01f,menu.cfg.engine*.01f,menu.cfg.cockpit*.01f);
         fpsAccum += dt;
         fpsFrames++;
         if (fpsAccum >= 0.25) {
@@ -597,63 +670,143 @@ int main() {
             fpsFrames = 0;
         }
 
-        // Mouse look (while RMB held)
-        constexpr float kMouseSens = 0.003f;
-        yaw += gInput.mouseDeltaX * kMouseSens;
-        pitch = std::clamp(pitch - gInput.mouseDeltaY * kMouseSens, -1.55f, 1.55f);
-        gInput.mouseDeltaX = 0.0f;
-        gInput.mouseDeltaY = 0.0f;
-
-        const bool f1=(GetAsyncKeyState(VK_F1)&0x8000)!=0;
-        const bool f2=(GetAsyncKeyState(VK_F2)&0x8000)!=0;
-        const bool c=(GetAsyncKeyState('C')&0x8000)!=0;
-        bool resetView=firstShowcaseView;
-        firstShowcaseView=false;
-        if(f1&&!prevF1){showcaseJet=0;resetView=true;}
-        if(f2&&!prevF2){showcaseJet=1;resetView=true;}
-        if(c&&!prevC){showcaseCockpit=!showcaseCockpit;resetView=true;}
-        prevF1=f1;prevF2=f2;prevC=c;
-        const float aircraftYaw=showcaseJet==0?2.48f:-2.48f;
-        if(resetView){yaw=aircraftYaw;pitch=-.24f;}
-        const XMVECTOR forward = XMVectorSet(
-            std::cos(pitch) * std::sin(yaw),
-            std::sin(pitch),
-            std::cos(pitch) * std::cos(yaw),
-            0.0f);
-        const XMVECTOR worldUp = XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
-        const XMVECTOR right = XMVector3Normalize(XMVector3Cross(worldUp, forward));
-        const XMVECTOR up = XMVector3Cross(forward, right);
-
-        // Keyboard flight
-        const float throttleUp = (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 1.0f : 0.0f;
-        const float throttleDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? 1.0f : 0.0f;
-        showcaseThrottle = std::clamp(showcaseThrottle + (throttleUp - throttleDown) * dt * 0.55f, 0.0f, 1.0f);
-        const float speed = gInput.baseSpeed;
-        XMVECTOR move = XMVectorZero();
-        if (GetAsyncKeyState('W') & 0x8000) move = XMVectorAdd(move, forward);
-        if (GetAsyncKeyState('S') & 0x8000) move = XMVectorSubtract(move, forward);
-        if (GetAsyncKeyState('D') & 0x8000) move = XMVectorAdd(move, right);
-        if (GetAsyncKeyState('A') & 0x8000) move = XMVectorSubtract(move, right);
-        if ((GetAsyncKeyState(VK_SPACE) & 0x8000) || (GetAsyncKeyState('E') & 0x8000)) move = XMVectorAdd(move, worldUp);
-        if (GetAsyncKeyState('Q') & 0x8000) move = XMVectorSubtract(move, worldUp);
-
-        if (XMVectorGetX(XMVector3LengthSq(move)) > 0.0f) {
-            XMFLOAT3 delta{};
-            XMStoreFloat3(&delta, XMVectorScale(XMVector3Normalize(move), speed * dt));
-            camX += delta.x;
-            camY = std::max(2.0, camY + delta.y);
-            camZ += delta.z;
+        // GameInput is the only gameplay input backend. Win32 handles menu pointer clicks.
+        constexpr float kMouseSens=0.003f;
+        float ax=0.f;
+        auto centered=[](float v){return v*2.f-1.f;}; // Device axis settings now own deadzones and response curves.
+        // Don't move the aircraft camera behind the scenes while orbiting MERIDIAN.
+        if(!shipCamera){
+            yaw+=inputBackend.mouseDX*kMouseSens;
+            pitch=std::clamp(pitch-inputBackend.mouseDY*kMouseSens,-1.55f,1.55f);
+            if(menu.axis(dogui::LookX,inputSnapshot,ax))yaw+=centered(ax)*dt*1.7f;
+            if(menu.axis(dogui::LookY,inputSnapshot,ax))pitch=std::clamp(pitch-centered(ax)*dt*1.7f,-1.55f,1.55f);
         }
 
-        // Audio listener follows the existing free camera, not either aircraft.
-        // Camera transform uses the same stationary model positions and yaw.
-        const float localZ=showcaseCockpit?(showcaseJet==0?1.12f:1.05f):-25.f;
-        const float localY=showcaseCockpit?1.33f:7.f;
-        camX=(showcaseJet==0?-12.0:12.0)+std::sin(aircraftYaw)*localZ;
-        camY=13.0+localY;
-        camZ=5.0+std::cos(aircraftYaw)*localZ;
-        showcaseAudio.Update(showcaseThrottle, dt, camX, camY, camZ,
-            XMVectorGetX(right), XMVectorGetY(right), XMVectorGetZ(right), showcaseCockpit);
+        const bool c=menu.down(dogui::Camera,inputSnapshot);        bool resetView=firstShowcaseView;
+        if(firstShowcaseView){
+            showcaseJet=menu.playSetup.team==dogui::Team::Red?1:0;
+            showcaseCockpit=false;
+            shipCamera=false;
+            shipOrbit.Reset();
+            throttleChannels=dogui::ThrottleChannels{};
+            flight.Reset(flightAssetRoot,showcaseJet);
+            flightState=flight.state();
+            flightTrace.Begin(std::filesystem::path(executableName).parent_path(),showcaseJet);
+        }
+        firstShowcaseView=false;
+        // The F3 ship inspection view also has a clickable HUD control.
+        // Both routes modify the same camera state; the gameplay keyboard
+        // remains entirely on the existing GameInput backend.
+        if(menuClick){
+            RECT client{};
+            GetClientRect(hwnd,&client);
+            if(client.right>0&&client.bottom>0){
+                const float mx=float(menuPoint.x)*kWidth/float(client.right);
+                const float my=float(menuPoint.y)*kHeight/float(client.bottom);
+                if(mx>=18.f&&mx<=365.f&&my>=188.f&&my<=215.f&&shipRenderer.Ready())
+                    shipCamera=!shipCamera;
+            }
+            menuClick=false;
+        }
+
+        if(c&&!prevC){showcaseCockpit=!showcaseCockpit;resetView=true;}
+        prevC=c;
+        const float aircraftYaw=showcaseJet==0?2.48f:-2.48f;
+        if(resetView){yaw=aircraftYaw;pitch=showcaseCockpit?0.f:-.24f;}
+        yaw=std::remainder(yaw,6.2831853071795864769f);
+
+        throttleChannels.update(menu,inputSnapshot,dt,showcaseJet);
+        // Existing cockpit lever displays the average for the twin-engine model.
+        showcaseThrottle=showcaseJet==0?.5f*(throttleChannels.left+throttleChannels.right):throttleChannels.both;
+        dogflight::Controls flightControls;
+        float stick=0.f;
+        const bool pitchAxisActive=menu.axis(dogui::PitchAxis,inputSnapshot,stick);
+        const double pitchAxisValue=pitchAxisActive?centered(stick):0.0;
+        flightControls.pitch=pitchAxisActive?pitchAxisValue:
+            double(menu.down(dogui::PitchAft,inputSnapshot))-double(menu.down(dogui::PitchForward,inputSnapshot));
+        flightControls.roll=menu.axis(dogui::RollAxis,inputSnapshot,stick)?centered(stick):
+            double(menu.down(dogui::RollRight,inputSnapshot))-double(menu.down(dogui::RollLeft,inputSnapshot));
+        flightControls.yaw=menu.axis(dogui::YawAxis,inputSnapshot,stick)?centered(stick):
+            double(menu.down(dogui::YawRight,inputSnapshot))-double(menu.down(dogui::YawLeft,inputSnapshot));
+        flightControls.leftThrottle=showcaseJet==0?throttleChannels.left:throttleChannels.both;
+        flightControls.rightThrottle=showcaseJet==0?throttleChannels.right:throttleChannels.both;
+        flight.Advance(dt,flightControls);
+        flightState=flight.state();
+        // Hull follows the same Gerstner ocean surface that is rendered by DX12.
+        shipState.Step(waves,timeSec,dt,0.85f);
+        const bool shipViewKey=inputSnapshot.keys[VK_F3];
+        if(shipViewKey&&!previousShipCameraKey&&shipRenderer.Ready())
+            shipCamera=!shipCamera;
+        previousShipCameraKey=shipViewKey;
+        if(shipCamera){
+            // RMB drag orbits; wheel zooms; MMB drag pans; Home resets.
+            // All readings originate from the existing focused GameInput backend.
+            if(inputSnapshot.keys[VK_HOME])shipOrbit.Reset();
+            else {
+                shipOrbit.Orbit(inputBackend.mouseDX,inputBackend.mouseDY);
+                shipOrbit.Zoom(inputBackend.mouseWheelNotches);
+                shipOrbit.Pan(inputBackend.mousePanDX,inputBackend.mousePanDY);
+            }
+        }
+        // One CSV row uses this exact frame's focused keyboard snapshot, FCS command,
+        // and post-step JSBSim state: no global keyboard capture or synthetic inputs.
+        dogflight::TraceInput traceInput;
+        traceInput.focused=gameplayFocused;
+        traceInput.w=inputSnapshot.keys['W'];
+        traceInput.s=inputSnapshot.keys['S'];
+        traceInput.a=inputSnapshot.keys['A'];
+        traceInput.d=inputSnapshot.keys['D'];
+        traceInput.q=inputSnapshot.keys['Q'];
+        traceInput.e=inputSnapshot.keys['E'];
+        traceInput.pitchForward=menu.down(dogui::PitchForward,inputSnapshot);
+        traceInput.pitchAft=menu.down(dogui::PitchAft,inputSnapshot);
+        traceInput.pitchAxisActive=pitchAxisActive;
+        traceInput.pitchAxisValue=pitchAxisValue;
+        flightTrace.Frame(dt,traceInput,flightControls,flightState);
+        // JSBSim owns movement and attitude; 5,000 ft MSL remains the spawn altitude.
+        const double modelBaseX=showcaseJet==0?-12.0:12.0;
+        const double targetX=modelBaseX+flightState.eastM;
+        const double targetY=flightState.altitudeM;
+        const double targetZ=5.0+flightState.northM;
+        const double modelLift=targetY-dogui::ShowcaseReferenceY;
+        if(showcaseCockpit){
+            const float localZ=showcaseJet==0?1.12f:1.05f;
+            const XMMATRIX attitude=XMMatrixRotationZ(-float(flightState.rollRad))
+                *XMMatrixRotationX(-float(flightState.pitchRad))*XMMatrixRotationY(float(flightState.headingRad));
+            const XMVECTOR pilot=XMVector3TransformCoord(XMVectorSet(0.f,1.33f,localZ,1.f),attitude);
+            camX=targetX+XMVectorGetX(pilot);
+            camY=targetY+XMVectorGetY(pilot);
+            camZ=targetZ+XMVectorGetZ(pilot);
+        }else{
+            const auto offset=dogui::orbitOffset(yaw,pitch);
+            camX=targetX+offset.x;camY=targetY+offset.y;camZ=targetZ+offset.z;
+        }
+        const auto boatView=shipOrbit.Calculate(shipState);
+        if(shipCamera){
+            // Orbit and pan in ship-local coordinates; boat travel never escapes camera framing.
+            camX=boatView.x;
+            camY=boatView.y;
+            camZ=boatView.z;
+        }
+        const float viewYaw=showcaseCockpit?float(flightState.headingRad)+(yaw-aircraftYaw):yaw;
+        const float viewPitch=showcaseCockpit?std::clamp(float(flightState.pitchRad)+pitch,-1.55f,1.55f):pitch;
+        const XMVECTOR forward=shipCamera
+            ? XMVector3Normalize(XMVectorSet(float(boatView.focusX-camX),
+                float(boatView.focusY-camY),float(boatView.focusZ-camZ),0.f))
+            : XMVectorSet(std::cos(viewPitch)*std::sin(viewYaw),
+                std::sin(viewPitch),std::cos(viewPitch)*std::cos(viewYaw),0.f);
+        const XMVECTOR worldUp=XMVectorSet(0.f,1.f,0.f,0.f);
+        XMVECTOR right=XMVector3Normalize(XMVector3Cross(worldUp,forward));
+        XMVECTOR up=XMVector3Cross(forward,right);
+        if(showcaseCockpit&&!shipCamera){
+            // Rotate both camera basis vectors; sky ray generation and the view matrix must agree.
+            const XMMATRIX bank=XMMatrixRotationAxis(forward,-float(flightState.rollRad));
+            right=XMVector3TransformNormal(right,bank);
+            up=XMVector3TransformNormal(up,bank);
+        }
+        showcaseAudio.Update(throttleChannels.left, throttleChannels.right, throttleChannels.both,
+            dt, camX-(targetX-modelBaseX), camY-modelLift, camZ-(targetZ-5.0),
+            XMVectorGetX(right), XMVectorGetY(right), XMVectorGetZ(right), showcaseCockpit, showcaseJet);
         const XMMATRIX viewNoTrans = XMMatrixLookToLH(XMVectorZero(), forward, up);
                 const double altitude =
             std::max(0.0, camY - seaLevel);
@@ -720,7 +873,7 @@ int main() {
 
         // Build Performance Overlay HUD
         hudVerts.clear();
-        PushHudQuad(hudVerts, 12.0f, 12.0f, 340.0f, 122.0f, 0.0f, 0.0f, 0.0f, 0.72f);
+        PushHudQuad(hudVerts, 12.0f, 12.0f, 340.0f, 176.0f, 0.0f, 0.0f, 0.0f, 0.72f);
 
         char line[96];
         std::snprintf(line, sizeof(line), "FPS: %.1f (%.2f MS)", displayFps, displayMs);
@@ -729,14 +882,25 @@ int main() {
         std::snprintf(line, sizeof(line), "TILES: %u / %u", tileCount, kMaxTiles);
         PushHudText(hudVerts, 22.0f, 44.0f, 2.0f, line, 0.85f, 0.9f, 0.95f);
 
-        std::snprintf(line, sizeof(line), "ALT: %.1f M", camY);
+        std::snprintf(line, sizeof(line), "ALT: %.0f FT", flightState.altitudeM/0.3048);
         PushHudText(hudVerts, 22.0f, 66.0f, 2.0f, line, 0.85f, 0.9f, 0.95f);
 
         std::snprintf(line, sizeof(line), "POS: %.0f, %.0f", camX, camZ);
         PushHudText(hudVerts, 22.0f, 88.0f, 2.0f, line, 0.85f, 0.9f, 0.95f);
 
-        std::snprintf(line, sizeof(line), "THR: %.0f%%  VSYNC: %s", showcaseThrottle * 100.0f, gInput.vsync ? "ON" : "OFF");
+        if(showcaseJet==0)std::snprintf(line,sizeof(line),"L: %.0f%% R: %.0f%% VS: %s",throttleChannels.left*100.f,throttleChannels.right*100.f,gInput.vsync?"ON":"OFF");
+        else std::snprintf(line,sizeof(line),"THR: %.0f%%  VSYNC: %s",showcaseThrottle*100.f,gInput.vsync?"ON":"OFF");
         PushHudText(hudVerts, 22.0f, 110.0f, 2.0f, line, 0.7f, 0.8f, 0.9f);
+        std::snprintf(line,sizeof(line),"TAS: %.0f KT  MACH: %.2f",flightState.airspeedKts,flightState.mach);
+        PushHudText(hudVerts,22.f,132.f,2.f,line,.7f,.9f,1.f);
+        std::snprintf(line,sizeof(line),"LOAD: %.2f G",flightState.loadFactorG);
+        PushHudText(hudVerts,22.f,154.f,2.f,line,.7f,.9f,1.f);
+        if(shipRenderer.Ready()){
+            std::snprintf(line,sizeof(line),shipCamera
+                ? "F3 AIRCRAFT  RMB ORBIT  WHEEL ZOOM  MMB PAN  HOME RESET"
+                : "CLICK/F3: MERIDIAN SHIP VIEW");
+            PushHudText(hudVerts,22.f,194.f,2.f,line,.45f,.95f,.95f);
+        }
 
         const UINT hudVertCount = static_cast<UINT>(hudVerts.size());
         if (hudVertCount > 0) {
@@ -788,8 +952,11 @@ int main() {
             commandList->DrawIndexedInstanced(indexCount, tileCount, 0, 0, 0);
         }
 
+        // 2. MERIDIAN vessel pass: physically aligned with the rendered ocean.
+        shipRenderer.Draw(commandList.Get(),viewProj,camX,camY,camZ,shipState);
+
         // Static aircraft showcase: same camera, render target and depth buffer.
-        jetShowcase.Draw(commandList.Get(), viewProj, camX, camY, camZ, showcaseThrottle, static_cast<float>(timeSec));
+        jetShowcase.Draw(commandList.Get(), viewProj, camX, camY, camZ, throttleChannels.left, throttleChannels.right, throttleChannels.both, static_cast<float>(timeSec), showcaseJet, targetX,targetY,targetZ,float(flightState.headingRad),float(flightState.pitchRad),float(flightState.rollRad));
 
         // 2. Performance Overlay HUD Pass
         if (hudVertCount > 0) {
@@ -811,6 +978,7 @@ int main() {
 
         CheckHR(swapChain->Present(gInput.vsync ? 1 : 0, 0), "Present");
         waitForGpu();
+        if(menu.cfg.cap>0)std::this_thread::sleep_until(now+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0/menu.cfg.cap)));
     }
 
     waitForGpu();

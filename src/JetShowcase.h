@@ -1,7 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <d3d12.h>
-#include <d3dcompiler.h>
+#include "ShaderLoader.h"
 #include <DirectXMath.h>
 #include <wrl/client.h>
 #include <vector>
@@ -218,13 +218,13 @@ inline Mesh redJet(){
     displayStore(m,{0,-1.55f,-1.7f},white);
     return m;
 }
-inline Mesh buildCockpitGlass(){
+inline Mesh buildCockpitGlass(int selected=-1){
     Mesh result,blueGlass,redGlass;
     V glass{.08f,.17f,.22f};
     blueGlass.loft({{-.15f,.16f,.08f,.84f},{.8f,.70f,.54f,1.04f},{2.1f,.76f,.73f,1.05f},{3.5f,.56f,.50f,.96f},{4.65f,.06f,.03f,.70f}}, {},glass,32,1.e8f,-1.e8f,true);
     redGlass.loft({{.15f,.08f,.04f,.88f},{1.15f,.57f,.51f,1.04f},{2.25f,.65f,.60f,1.05f},{3.4f,.49f,.43f,.95f},{4.45f,.045f,.03f,.66f}}, {},glass,32,1.e8f,-1.e8f,true);
-    result.append(blueGlass,{-12,13,5},2.48f);
-    result.append(redGlass,{12,13,5},-2.48f);
+    if(selected!=1)result.append(blueGlass,{-12,13,5},2.48f);
+    if(selected!=0)result.append(redGlass,{12,13,5},-2.48f);
     return result;
 }
 inline Mesh cockpitDynamicControls(bool red,float throttle){
@@ -243,79 +243,29 @@ inline Mesh cockpitDynamicControls(bool red,float throttle){
     controlShaft(m,tip+sideways*.072f,tip+sideways*.09f,.044f,.033f,grip);
     return m;
 }
-inline Mesh buildDynamicCockpitControls(float throttle){
+inline Mesh buildDynamicCockpitControls(float left,float right,float both,int selected){
     Mesh result;
-    result.append(cockpitDynamicControls(false,throttle),{-12,13,5},2.48f);
-    result.append(cockpitDynamicControls(true,throttle),{12,13,5},-2.48f);
+    if(selected==0)result.append(cockpitDynamicControls(false,.5f*(left+right)),{-12,13,5},2.48f);
+    if(selected==1)result.append(cockpitDynamicControls(true,both),{12,13,5},-2.48f);
     return result;
 }
 inline Mesh buildMap(){
     Mesh m;
-    V deck{.28f,.30f,.32f}, edge{.12f,.15f,.17f}, stripe{.75f,.72f,.52f};
-    block(m,{0,8,2},{34,1,29},deck);
-    for(float x:{-32.f,32.f})for(float z:{-24.f,26.f})block(m,{x,2,z},{1.25f,5,1.25f},edge);
-    for(float x:{-33.f,33.f})block(m,{x,9.025f,2},{.14f,.025f,28},stripe);
-    for(float z:{-25.f,29.f})block(m,{0,9.025f,z},{32,.025f,.14f},stripe);
-    for(float x:{-12.f,12.f}){
-        V team=x<0?V{.17f,.43f,.77f}:V{.73f,.18f,.16f};
-        for(float s:{-1.f,1.f}){
-            block(m,{x+s*9.5f,9.04f,5},{.13f,.04f,12},team);
-            block(m,{x,9.04f,5+s*12},{9.5f,.04f,.13f},team);
-        }
-        for(int i=0;i<5;++i)block(m,{x,9.035f,-5.f+5.f*i},{.07f,.035f,1},stripe);
-    }
     m.append(blueJet(),{-12,13,5},2.48f);
     m.append(redJet(),{12,13,5},-2.48f);
     return m;
 }
 inline void hr(HRESULT h,const char* what){if(FAILED(h))throw std::runtime_error(what);}
-inline ComPtr<ID3DBlob> compile(const char* code,const char* entry,const char* target){
-    ComPtr<ID3DBlob> bytecode,errors;
-    HRESULT h=D3DCompile(code,std::strlen(code),"JetShowcase",nullptr,nullptr,entry,target,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&bytecode,&errors);
-    if(FAILED(h)){if(errors)OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));throw std::runtime_error("JetShowcase shader compilation failed");}
-    return bytecode;
+inline ComPtr<ID3DBlob> compile(const wchar_t* filename,const char* entry,const char* target){
+    return dogshaders::Compile(filename,entry,target);
 }
 class ExhaustVisual {
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pso;
 public:
     void Initialize(ID3D12Device* device,const D3D12_GRAPHICS_PIPELINE_STATE_DESC& oceanDesc){
-        static const char* shader=R"HLSL(
-cbuffer PlumeConstants : register(b0) {
-    row_major float4x4 mvp;
-    float3 origin; float plumeLength;
-    float3 axis; float width;
-    float3 side; float throttle;
-    float time; float seed; float2 unused;
-};
-struct O { float4 pos:SV_Position; float2 uv:TEXCOORD0; };
-O VSMain(uint id:SV_VertexID){
-    float u=(id==1||id==2||id==4)?1.0:0.0;
-    float v=(id==2||id==4||id==5)?1.0:-1.0;
-    O o;
-    o.pos=mul(float4(origin+axis*(u*plumeLength)+side*(v*width),1),mvp);
-    o.uv=float2(u,v);
-    return o;
-}
-float4 PSMain(O i):SV_Target {
-    float u=saturate(i.uv.x);
-    float wiggle=sin(24*u-13*time+seed)*0.07*u;
-    float envelope=(0.52+0.55*sin(u*3.14159))*pow(max(1-u,0.0),0.60);
-    float r=abs(i.uv.y-wiggle)/max(envelope,0.006);
-    float edge=1-smoothstep(0.57,1.0,r);
-    float core=exp(-r*r*7.0);
-    float pulse=0.82+0.18*sin(46*u-25*time+seed);
-    float detail=0.90+0.10*sin(93*u+8*i.uv.y-33*time+seed);
-    float fade=pow(max(1-u,0.0),1.4);
-    float3 blue=float3(0.11,0.43,1.0);
-    float3 amber=float3(1.0,0.36,0.075);
-    float3 tint=lerp(blue,amber,smoothstep(0.52,0.95,throttle)*smoothstep(0.10,0.68,u));
-    float3 hot=lerp(tint,float3(0.85,0.94,1.0),core*0.92);
-    float opacity=edge*fade*pulse*detail*(0.12+0.78*throttle);
-    return float4(hot*opacity,0.0);
-}
-)HLSL";
-        auto vs=compile(shader,"VSMain","vs_5_0"),ps=compile(shader,"PSMain","ps_5_0");
+        // HLSL source: src/Shaders/JetExhaust.hlsl
+        auto vs=compile(L"JetExhaust.hlsl","VSMain","vs_5_0"),ps=compile(L"JetExhaust.hlsl","PSMain","ps_5_0");
         D3D12_ROOT_PARAMETER param{};
         param.ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         param.Constants.ShaderRegister=0;param.Constants.Num32BitValues=32;
@@ -336,12 +286,12 @@ float4 PSMain(O i):SV_Target {
         b.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
         hr(device->CreateGraphicsPipelineState(&desc,IID_PPV_ARGS(&pso)),"Create exhaust PSO");
     }
-    void Draw(ID3D12GraphicsCommandList* cl,const XMFLOAT4X4& matrix,V camera,float throttle,float time){
+    void Draw(ID3D12GraphicsCommandList* cl,const XMFLOAT4X4& matrix,V camera,float left,float right,float both,float time,int selected){
         struct Constants {XMFLOAT4X4 matrix; V origin;float length;V axis;float width;V side;float throttle;float time,seed,pad0,pad1;};
         static_assert(sizeof(Constants)==32*sizeof(float),"Plume constant layout");
         cl->SetPipelineState(pso.Get());cl->SetGraphicsRootSignature(root.Get());
         cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        auto nozzle=[&](V aircraft,float yaw,V local,float scale,float seed){
+        auto nozzle=[&](V aircraft,float yaw,V local,float scale,float seed,float throttle){
             const float s=std::sin(yaw),c=std::cos(yaw);
             auto rotate=[&](V p){return V{p.x*c+p.z*s,p.y,-p.x*s+p.z*c};};
             V origin=aircraft+rotate(local);
@@ -354,9 +304,9 @@ float4 PSMain(O i):SV_Target {
             cl->DrawInstanced(6,1,0,0);
         };
         // Use exactly the existing static showcase transforms and decorative nozzle positions.
-        nozzle({-12,13,5},2.48f,{-1.45f,-.16f,-9.09f},1.0f,0.0f);
-        nozzle({-12,13,5},2.48f,{ 1.45f,-.16f,-9.09f},1.0f,2.1f);
-        nozzle({12,13,5},-2.48f,{0,0,-9.14f},1.18f,4.3f);
+        if(selected==0)nozzle({-12,13,5},2.48f,{-1.45f,-.16f,-9.09f},1.0f,0.0f,left);
+        if(selected==0)nozzle({-12,13,5},2.48f,{ 1.45f,-.16f,-9.09f},1.0f,2.1f,right);
+        if(selected==1)nozzle({12,13,5},-2.48f,{0,0,-9.14f},1.18f,4.3f,both);
     }
 };
 class Scene {
@@ -364,7 +314,7 @@ class Scene {
     ComPtr<ID3D12PipelineState> canopyPso;
     ComPtr<ID3D12Resource> canopyVB;
     D3D12_VERTEX_BUFFER_VIEW canopyView{};
-    UINT canopyCount=0;
+    UINT canopyCount=0, blueCanopyCount=0, blueCount=0;
     ComPtr<ID3D12Resource> controlsVB;
     D3D12_VERTEX_BUFFER_VIEW controlsView{};
     void* controlsMapped=nullptr;
@@ -376,21 +326,8 @@ class Scene {
     UINT count=0;
 public:
     void Initialize(ID3D12Device* device,const D3D12_GRAPHICS_PIPELINE_STATE_DESC& oceanDesc){
-        static const char* shader=R"HLSL(
-cbuffer DrawConstants : register(b0) { row_major float4x4 mvp; };
-struct In {float3 p:POSITION;float3 n:NORMAL;float3 c:COLOR;};
-struct Out {float4 p:SV_Position;float3 n:NORMAL;float3 c:COLOR;};
-Out VSMain(In i){Out o;o.p=mul(float4(i.p,1),mvp);o.n=i.n;o.c=i.c;return o;}
-float4 PSMain(Out i):SV_Target {
-    if(i.c.x<0) return float4(-i.c.x,i.c.y,i.c.z,1);
-    float3 n=normalize(i.n);
-    float3 l=normalize(float3(-.4,.85,-.35));
-    float sun=saturate(dot(n,l));
-    float sky=.36+.13*saturate(n.y);
-    return float4(saturate(i.c*(sky+.80*sun)),1);
-}
-)HLSL";
-        auto vs=compile(shader,"VSMain","vs_5_0"), ps=compile(shader,"PSMain","ps_5_0");
+        // HLSL source: src/Shaders/JetGeometry.hlsl
+        auto vs=compile(L"JetGeometry.hlsl","VSMain","vs_5_0"), ps=compile(L"JetGeometry.hlsl","PSMain","ps_5_0");
         D3D12_ROOT_PARAMETER param{};param.ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         param.Constants.ShaderRegister=0;param.Constants.Num32BitValues=20;param.ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
         D3D12_ROOT_SIGNATURE_DESC rd{};rd.NumParameters=1;rd.pParameters=&param;rd.Flags=D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
@@ -404,7 +341,7 @@ float4 PSMain(Out i):SV_Target {
         desc.VS={vs->GetBufferPointer(),vs->GetBufferSize()};desc.PS={ps->GetBufferPointer(),ps->GetBufferSize()};
         desc.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
         hr(device->CreateGraphicsPipelineState(&desc,IID_PPV_ARGS(&pso)),"Create JetShowcase PSO");
-        Mesh mesh=buildMap();count=static_cast<UINT>(mesh.v.size());
+        Mesh mesh=buildMap();count=static_cast<UINT>(mesh.v.size());blueCount=static_cast<UINT>(blueJet().v.size());
         UINT bytes=count*static_cast<UINT>(sizeof(Vertex));
         D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_UPLOAD;heap.CreationNodeMask=1;heap.VisibleNodeMask=1;
         D3D12_RESOURCE_DESC buffer{};buffer.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;buffer.Width=bytes;buffer.Height=1;buffer.DepthOrArraySize=1;buffer.MipLevels=1;buffer.SampleDesc.Count=1;buffer.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -413,25 +350,8 @@ float4 PSMain(Out i):SV_Target {
         std::memcpy(data,mesh.v.data(),bytes);vb->Unmap(0,nullptr);
         view={vb->GetGPUVirtualAddress(),bytes,static_cast<UINT>(sizeof(Vertex))};
         // Transparent canopy: Fresnel tint and reflected sky, no depth writes.
-        static const char* glassShader=R"HLSL(
-cbuffer DrawConstants : register(b0) { row_major float4x4 mvp; float3 camera; float pad; };
-struct In {float3 p:POSITION;float3 n:NORMAL;float3 c:COLOR;};
-struct Out {float4 p:SV_Position;float3 n:NORMAL;float3 world:TEXCOORD0;};
-Out VSMain(In i){Out o;o.p=mul(float4(i.p,1),mvp);o.n=i.n;o.world=i.p;return o;}
-float4 PSMain(Out i):SV_Target {
-    float3 n=normalize(i.n),v=normalize(camera-i.world);
-    // Face the normal toward the viewer for interior and exterior views.
-    const bool inside=dot(n,v)<0;
-    n=inside?-n:n;
-    float f=.04+.96*pow(1-saturate(dot(n,v)),5);
-    float3 r=reflect(-v,n);
-    float3 sky=lerp(float3(.25,.38,.52),float3(.12,.25,.47),saturate(r.y));
-    float3 tint=lerp(float3(.08,.17,.22),sky,f);
-    if(inside) return float4(.12,.20,.27,.028+.018*f);
-    return float4(tint,.09+.43*f);
-}
-)HLSL";
-        auto gvs=compile(glassShader,"VSMain","vs_5_0"),gps=compile(glassShader,"PSMain","ps_5_0");
+        // HLSL source: src/Shaders/JetCanopy.hlsl
+        auto gvs=compile(L"JetCanopy.hlsl","VSMain","vs_5_0"),gps=compile(L"JetCanopy.hlsl","PSMain","ps_5_0");
         auto gd=desc;
         gd.VS={gvs->GetBufferPointer(),gvs->GetBufferSize()};
         gd.PS={gps->GetBufferPointer(),gps->GetBufferSize()};
@@ -443,7 +363,7 @@ float4 PSMain(Out i):SV_Target {
         blend.SrcBlendAlpha=D3D12_BLEND_ONE;blend.DestBlendAlpha=D3D12_BLEND_INV_SRC_ALPHA;
         blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;
         hr(device->CreateGraphicsPipelineState(&gd,IID_PPV_ARGS(&canopyPso)),"Create canopy PSO");
-        Mesh canopy=buildCockpitGlass();canopyCount=static_cast<UINT>(canopy.v.size());
+        Mesh canopy=buildCockpitGlass();canopyCount=static_cast<UINT>(canopy.v.size());blueCanopyCount=static_cast<UINT>(buildCockpitGlass(0).v.size());
         const UINT glassBytes=canopyCount*static_cast<UINT>(sizeof(Vertex));
         buffer.Width=glassBytes;
         hr(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&buffer,D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(&canopyVB)),"Create canopy buffer");
@@ -459,15 +379,26 @@ float4 PSMain(Out i):SV_Target {
         controlsView={controlsVB->GetGPUVirtualAddress(),0u,static_cast<UINT>(sizeof(Vertex))};
         exhaust.Initialize(device,oceanDesc);
     }
-    void Draw(ID3D12GraphicsCommandList* cl,const XMMATRIX& cameraRelativeVP,double x,double y,double z,float throttle,float time){
+    void Draw(ID3D12GraphicsCommandList* cl,const XMMATRIX& cameraRelativeVP,double x,double y,double z,float left,float right,float both,float time,int selected,double planeX,double planeY,double planeZ,float flightYaw,float flightPitch,float flightRoll){
+        const float baseX=selected==0?-12.f:12.f,baseY=13.f,baseZ=5.f;
+        const float baseYaw=selected==0?2.48f:-2.48f;
+        const XMMATRIX aircraftModel=XMMatrixTranslation(-baseX,-baseY,-baseZ)
+            *XMMatrixRotationY(-baseYaw)
+            *XMMatrixRotationZ(-flightRoll)
+            *XMMatrixRotationX(-flightPitch)
+            *XMMatrixRotationY(flightYaw)
+            *XMMatrixTranslation(float(planeX),float(planeY),float(planeZ));
+        const XMMATRIX localFromWorld=XMMatrixInverse(nullptr,aircraftModel);
+        const XMVECTOR cameraLocal=XMVector3TransformCoord(XMVectorSet(float(x),float(y),float(z),1.f),localFromWorld);
+        const V localEye{XMVectorGetX(cameraLocal),XMVectorGetY(cameraLocal),XMVectorGetZ(cameraLocal)};
         XMFLOAT4X4 matrix;
-        XMStoreFloat4x4(&matrix,XMMatrixTranslation(float(-x),float(-y),float(-z))*cameraRelativeVP);
+        XMStoreFloat4x4(&matrix,aircraftModel*XMMatrixTranslation(float(-x),float(-y),float(-z))*cameraRelativeVP);
         cl->SetPipelineState(pso.Get());cl->SetGraphicsRootSignature(root.Get());
         cl->SetGraphicsRoot32BitConstants(0,16,&matrix,0);
         cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        cl->IASetVertexBuffers(0,1,&view);cl->DrawInstanced(count,1,0,0);
+        cl->IASetVertexBuffers(0,1,&view);cl->DrawInstanced(selected==0?blueCount:count-blueCount,1,selected==0?0:blueCount,0);
                 {
-            Mesh controls=buildDynamicCockpitControls(throttle);
+            Mesh controls=buildDynamicCockpitControls(left,right,both,selected);
             const UINT controlCount=static_cast<UINT>(controls.v.size());
             const UINT controlBytes=controlCount*static_cast<UINT>(sizeof(Vertex));
             if(controlsMapped && controlBytes<=controlsCapacity){
@@ -479,13 +410,13 @@ float4 PSMain(Out i):SV_Target {
                 cl->IASetVertexBuffers(0,1,&controlsView);cl->DrawInstanced(controlCount,1,0,0);
             }
         }
-        exhaust.Draw(cl,matrix,{float(x),float(y),float(z)},throttle,time);
+        exhaust.Draw(cl,matrix,localEye,left,right,both,time,selected);
         cl->SetPipelineState(canopyPso.Get());cl->SetGraphicsRootSignature(root.Get());
         cl->SetGraphicsRoot32BitConstants(0,16,&matrix,0);
-        float eye[4]={float(x),float(y),float(z),0};
+        float eye[4]={localEye.x,localEye.y,localEye.z,0};
         cl->SetGraphicsRoot32BitConstants(0,4,eye,16);
         cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        cl->IASetVertexBuffers(0,1,&canopyView);cl->DrawInstanced(canopyCount,1,0,0);
+        cl->IASetVertexBuffers(0,1,&canopyView);cl->DrawInstanced(selected==0?blueCanopyCount:canopyCount-blueCanopyCount,1,selected==0?0:blueCanopyCount,0);
     }
 };
 } // namespace jetshowcase

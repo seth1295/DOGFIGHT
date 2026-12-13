@@ -1,6 +1,6 @@
 # Infinite ocean for D3D12: integration notes (for the agent wiring this in)
 
-Files: `Ocean.hlsl` (shaders), `OceanCPU.h` (cbuffer struct, waves, grid, LOD, culling, buoyancy).
+Files: `../Shaders/Ocean.hlsl` (editable ocean shader), `../Shaders/HorizonSky.hlsl` (horizon sky shader), `OceanCPU.h` (cbuffer struct, waves, grid, LOD, culling, buoyancy).
 
 ## Assumptions - check these against the engine first
 - Left-handed, Y up, units = metres.
@@ -10,8 +10,8 @@ Files: `Ocean.hlsl` (shaders), `OceanCPU.h` (cbuffer struct, waves, grid, LOD, c
   (it applies gamma itself, so use a UNORM RTV, not `_SRGB`).
 
 ## Compile
-    dxc -T vs_6_0 -E VSMain Ocean.hlsl     dxc -T ps_6_0 -E PSMain Ocean.hlsl
-    dxc -T vs_6_0 -E VSSky  Ocean.hlsl     dxc -T ps_6_0 -E PSSky  Ocean.hlsl
+    dxc -T vs_6_0 -E VSMain ../Shaders/Ocean.hlsl     dxc -T ps_6_0 -E PSMain ../Shaders/Ocean.hlsl
+    dxc -T vs_6_0 -E VSMain ../Shaders/HorizonSky.hlsl     dxc -T ps_6_0 -E PSMain ../Shaders/HorizonSky.hlsl
 
 ## Pipeline
 - Root signature: one root CBV at b0 (visibility ALL), flag ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT.

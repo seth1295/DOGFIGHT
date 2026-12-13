@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <iostream>
 #include <fstream>
+#include <filesystem>
 #include <limits>
 #pragma comment(lib, "xaudio2.lib")
 #pragma comment(lib, "ole32.lib")
@@ -33,15 +34,31 @@ class EngineAudio {
     UINT32 channels = 0;
     bool comOwned = false;
     bool ready = false;
-    float spool = .25f;
+    std::array<float,3> spools{.25f,.25f,.25f};
     float enclosure = 0.f;
+    float masterVolume=1.f,engineVolume=1.f,cockpitVolume=1.f;
 
     static float sat(float x) { return std::clamp(x,0.f,1.f); }
     // Decode is done by the installer. Select a sustained, relatively stable
     // 5-second window using block RMS; these are not calibrated engine RPMs.
     static std::vector<float> recordedLoop(const char* path, bool high) {
         std::ifstream f(path, std::ios::binary | std::ios::ate);
-        if (!f) return {};
+        if (!f) {
+            // Prefer the existing project-relative asset, but also support launching
+            // a packaged Dogfight.exe from any working directory.
+            wchar_t executablePath[MAX_PATH]{};
+            const DWORD chars = GetModuleFileNameW(nullptr, executablePath, MAX_PATH);
+            if (chars != 0 && chars < MAX_PATH) {
+                const auto bundled = std::filesystem::path(executablePath).parent_path()
+                    / L"audio" / L"jet-recordings" / std::filesystem::path(path).filename();
+                f.clear();
+                f.open(bundled, std::ios::binary | std::ios::ate);
+            }
+        }
+        if (!f) {
+            std::cerr << "[EngineAudio] Recorded asset not found: " << path << "\n";
+            return {};
+        }
         const auto bytes = static_cast<std::streamoff>(f.tellg());
         if (bytes < 6LL*rate*sizeof(float) || bytes > 100LL*1024*1024 || bytes%4) return {};
         std::vector<float> raw(static_cast<size_t>(bytes/4));
@@ -158,7 +175,8 @@ public:
         std::cout << "[EngineAudio] Three positional engines, two recorded layers per engine.\n";
         return true;
     }
-    void Update(float throttle,float dt,double x,double y,double z,float rx,float ry,float rz,bool cockpit) {
+    void SetVolumes(float m,float e,float c){m=sat(m);engineVolume=sat(e);cockpitVolume=sat(c);if(m!=masterVolume){masterVolume=m;if(master)master->SetVolume(masterVolume);}}
+    void Update(float left,float right,float both,float dt,double x,double y,double z,float rx,float ry,float rz,bool cockpit,int selected) {
         if(!ready)return;
         enclosure+=((cockpit?1.f:0.f)-enclosure)*(1.f-std::exp(-std::clamp(dt,0.f,.1f)*9.f));
         const float cutoff=19000.f+(1500.f-19000.f)*enclosure;
@@ -166,13 +184,15 @@ public:
         filter.Type=LowPassFilter;
         filter.Frequency=(std::min)(1.f,2.f*std::sin(pi*cutoff/float(rate)));
         filter.OneOverQ=1.f;
-        const float target=sat(throttle);
-        const float response=target>spool?1.8f:1.15f;
-        spool+=(target-spool)*(1.f-std::exp(-std::clamp(dt,0.f,.1f)*response));
-        const float mix=spool*spool*(3.f-2.f*spool);
-        const float idleWeight=std::cos(mix*pi*.5f);
-        const float powerWeight=std::sin(mix*pi*.5f);
+        const std::array<float,3> levels{left,right,both};
         for(unsigned i=0;i<engines.size();++i) {
+            float& spool=spools[i];
+            const float target=sat(levels[i]);
+            const float response=target>spool?1.8f:1.15f;
+            spool+=(target-spool)*(1.f-std::exp(-std::clamp(dt,0.f,.1f)*response));
+            const float mix=spool*spool*(3.f-2.f*spool);
+            const float idleWeight=std::cos(mix*pi*.5f);
+            const float powerWeight=std::sin(mix*pi*.5f);
             auto& e=engines[i];
             const double dx=double(e.position.x)-x,dy=double(e.position.y)-y,dz=double(e.position.z)-z;
             const double d=std::sqrt(dx*dx+dy*dy+dz*dz);
@@ -185,7 +205,7 @@ public:
                 matrix[1]=std::sqrt(.5f*(1.f+pan));
             }
             const float variation=i==2?.985f:(i==1?1.006f:1.f);
-            const float gain=distance*(.30f+.36f*spool)*(1.f-.62f*enclosure);
+            const float gain=((selected==0&&i<2)||(selected==1&&i==2))?distance*(.30f+.36f*spool)*(1.f-.62f*enclosure)*engineVolume*(1.f+(cockpitVolume-1.f)*enclosure):0.f;
             e.core.voice->SetFilterParameters(&filter);
             e.air.voice->SetFilterParameters(&filter);
             // Keep pitch shifts modest; the change of timbre comes from the recordings.
