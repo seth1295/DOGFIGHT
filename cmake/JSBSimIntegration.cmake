@@ -26,8 +26,6 @@ add_custom_command(TARGET Dogfight POST_BUILD
 add_custom_command(TARGET Dogfight POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Dogfight>/shaders"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${CMAKE_SOURCE_DIR}/build/ocean_vs.cso"
-    "${CMAKE_SOURCE_DIR}/build/ocean_ps.cso"
     "${CMAKE_SOURCE_DIR}/build/hsky_vs.cso"
     "${CMAKE_SOURCE_DIR}/build/hsky_ps.cso"
     "$<TARGET_FILE_DIR:Dogfight>/shaders"
@@ -35,7 +33,7 @@ add_custom_command(TARGET Dogfight POST_BUILD
 
 # Editable HLSL sources are centralized in src/Shaders. Copy them even when
 # Dogfight.exe itself is up to date so shader edits take effect next launch.
-# Compiled ocean/sky .cso binaries remain packaged by the existing command.
+# Compiled horizon sky .cso binaries remain packaged by the existing command.
 add_custom_target(DogfightShaderSources
   COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Dogfight>/shaders"
   COMMAND ${CMAKE_COMMAND} -E copy_directory

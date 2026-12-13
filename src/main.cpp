@@ -19,6 +19,7 @@
 #include "ShaderLoader.h"
 #include "JetShowcase.h"
 #include "ships/MeridianRenderer.h"
+#include "ships/MeridianSprayRenderer.h"
 #include "ships/MeridianOrbitCamera.h"
 #include "flight/FlightDynamics.h"
 #include "flight/FlightTrace.h"
@@ -363,9 +364,9 @@ int main() {
     ComPtr<ID3D12RootSignature> hudRootSig;
     CheckHR(device->CreateRootSignature(0, hudSigBlob->GetBufferPointer(), hudSigBlob->GetBufferSize(), IID_PPV_ARGS(&hudRootSig)), "CreateHudRootSig");
 
-    // Load Ocean Shaders
-    const auto oceanVS = LoadBinary("build/ocean_vs.cso");
-    const auto oceanPS = LoadBinary("build/ocean_ps.cso");
+    // Ocean shaders compile from shaders/Ocean.hlsl (+ Wake.hlsli), so edits always take effect.
+    const auto oceanVS = dogshaders::Compile(L"Ocean.hlsl", "VSMain", "vs_5_0");
+    const auto oceanPS = dogshaders::Compile(L"Ocean.hlsl", "PSMain", "ps_5_0");
     const auto hskyVS  = LoadBinary("build/hsky_vs.cso");
     const auto hskyPS  = LoadBinary("build/hsky_ps.cso");
 
@@ -379,8 +380,8 @@ int main() {
     D3D12_GRAPHICS_PIPELINE_STATE_DESC oceanPsoDesc{};
     oceanPsoDesc.InputLayout = { oceanLayout, _countof(oceanLayout) };
     oceanPsoDesc.pRootSignature = oceanRootSig.Get();
-    oceanPsoDesc.VS = { oceanVS.data(), oceanVS.size() };
-    oceanPsoDesc.PS = { oceanPS.data(), oceanPS.size() };
+    oceanPsoDesc.VS = { oceanVS->GetBufferPointer(), oceanVS->GetBufferSize() };
+    oceanPsoDesc.PS = { oceanPS->GetBufferPointer(), oceanPS->GetBufferSize() };
     oceanPsoDesc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     oceanPsoDesc.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
     oceanPsoDesc.RasterizerState.FrontCounterClockwise = FALSE;
@@ -496,6 +497,10 @@ int main() {
         shipRenderer.Initialize(device.Get(),oceanPsoDesc,shipPath);
         std::cerr<<"[BOOT] MERIDIAN renderer ready\n";
     }
+    // Bow spray particles; wake, spray and wet-hull state live in shipWake.
+    meridian::SprayRenderer shipSpray;
+    if(shipRenderer.Ready())shipSpray.Initialize(device.Get(),oceanPsoDesc);
+    meridian::WakeSim shipWake;
     ComPtr<ID3D12GraphicsCommandList> commandList;
     CheckHR(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, commandAllocator.Get(), oceanPso.Get(), IID_PPV_ARGS(&commandList)), "CreateCommandList");
     CheckHR(commandList->Close(), "Close CommandList");
@@ -734,6 +739,9 @@ int main() {
         flightState=flight.state();
         // Hull follows the same Gerstner ocean surface that is rendered by DX12.
         shipState.Step(waves,timeSec,dt,0.85f);
+        // Uses frame dt, so the wake freezes while the menu is open.
+        if(shipRenderer.Ready())
+            shipWake.Update(shipState,waves,timeSec,dt,0.85f,shipRenderer.Waterline());
         const bool shipViewKey=inputSnapshot.keys[VK_F3];
         if(shipViewKey&&!previousShipCameraKey&&shipRenderer.Ready())
             shipCamera=!shipCamera;
@@ -863,6 +871,7 @@ int main() {
         cb.camForward = { fVec.x, fVec.y, fVec.z, 0.0f };
 
         waves.Fill(timeSec, cb.waves);
+        shipWake.FillOcean(cb, camX, camZ);
         ocean::SelectTiles(camX, camY - seaLevel, camZ, tiles, ocean::Frustum{ cb.viewProj, cb.cameraHeight }, oceanReach * 4.0);
 
         const UINT tileCount = static_cast<UINT>(std::min<size_t>(tiles.size(), kMaxTiles));
@@ -953,10 +962,13 @@ int main() {
         }
 
         // 2. MERIDIAN vessel pass: physically aligned with the rendered ocean.
-        shipRenderer.Draw(commandList.Get(),viewProj,camX,camY,camZ,shipState);
+        shipRenderer.Draw(commandList.Get(),viewProj,camX,camY,camZ,shipState,shipWake.Wet());
 
         // Static aircraft showcase: same camera, render target and depth buffer.
         jetShowcase.Draw(commandList.Get(), viewProj, camX, camY, camZ, throttleChannels.left, throttleChannels.right, throttleChannels.both, static_cast<float>(timeSec), showcaseJet, targetX,targetY,targetZ,float(flightState.headingRad),float(flightState.pitchRad),float(flightState.rollRad));
+
+        // Spray is blended, so it goes after all opaque geometry.
+        shipSpray.Draw(commandList.Get(),shipWake,viewProj,right,up,camX,camY,camZ);
 
         // 2. Performance Overlay HUD Pass
         if (hudVertCount > 0) {

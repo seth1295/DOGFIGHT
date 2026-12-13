@@ -1,5 +1,6 @@
 #pragma once
 #include "MeridianMesh.h"
+#include "MeridianWake.h"
 #include <windows.h>
 #include <d3d12.h>
 #include "../ShaderLoader.h"
@@ -16,6 +17,8 @@ class Renderer {
     ComPtr<ID3D12PipelineState> pso_;
     ComPtr<ID3D12Resource> vb_;
     D3D12_VERTEX_BUFFER_VIEW vbView_{};
+    ComPtr<ID3D12Resource> wetBuffer_;          // b1: wet-hull heights, rewritten each frame
+    void* wetMapped_=nullptr;                   // one copy: main.cpp waits for the GPU each frame
     uint32_t vertices_=0, parts_=0;
     float waterline_=8.2f;
     static void Check(HRESULT h,const char* operation) {
@@ -59,17 +62,26 @@ public:
         vb_->Unmap(0,nullptr);
         vbView_={vb_->GetGPUVirtualAddress(),UINT(bytes),UINT(sizeof(Vertex))};
 
+        rd.Width=(sizeof(HullWetCB)+255)&~uint64_t(255);
+        Check(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&rd,
+              D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(&wetBuffer_)),
+              "Create wet hull buffer");
+        Check(wetBuffer_->Map(0,&noRead,&wetMapped_),"Map wet hull buffer");
+
         // HLSL source: src/Shaders/Meridian.hlsl
         // Shader compilation uses the shared executable-relative source loader.
         auto vs=dogshaders::Compile(L"Meridian.hlsl","VSMain","vs_5_0");
         auto ps=dogshaders::Compile(L"Meridian.hlsl","PSMain","ps_5_0");
-        D3D12_ROOT_PARAMETER param{};
-        param.ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        param.Constants.ShaderRegister=0;
-        param.Constants.Num32BitValues=32;
-        param.ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
+        D3D12_ROOT_PARAMETER param[2]{};
+        param[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        param[0].Constants.ShaderRegister=0;
+        param[0].Constants.Num32BitValues=32;
+        param[0].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
+        param[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
+        param[1].Descriptor.ShaderRegister=1;
+        param[1].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_ROOT_SIGNATURE_DESC sig{};
-        sig.NumParameters=1;sig.pParameters=&param;
+        sig.NumParameters=2;sig.pParameters=param;
         sig.Flags=D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         ComPtr<ID3DBlob> sigCode,sigError;
         Check(D3D12SerializeRootSignature(&sig,D3D_ROOT_SIGNATURE_VERSION_1,
@@ -100,8 +112,10 @@ public:
     void Draw(ID3D12GraphicsCommandList* cmd,
               const XMMATRIX& cameraRelativeVP,
               double camX,double camY,double camZ,
-              const FloatState& state) const {
+              const FloatState& state,
+              const HullWetCB& wet) const {
         if(!Ready())return;
+        std::memcpy(wetMapped_,&wet,sizeof(wet));
         const auto rotation=XMMatrixRotationZ(float(state.roll))
                           * XMMatrixRotationX(float(state.pitch))
                           * XMMatrixRotationY(float(state.headingRad));
@@ -115,6 +129,7 @@ public:
         cmd->SetGraphicsRootSignature(root_.Get());
         cmd->SetGraphicsRoot32BitConstants(0,16,&mvp,0);
         cmd->SetGraphicsRoot32BitConstants(0,16,&normal,16);
+        cmd->SetGraphicsRootConstantBufferView(1,wetBuffer_->GetGPUVirtualAddress());
         cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         cmd->IASetVertexBuffers(0,1,&vbView_);
         cmd->DrawInstanced(vertices_,1,0,0);

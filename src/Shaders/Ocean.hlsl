@@ -1,12 +1,17 @@
 // Ocean.hlsl - infinite Gerstner ocean for D3D12 (SM 5.1+ / 6.x). No textures, no compute.
 // Convention: left-handed, Y up, metres. All positions are CAMERA-RELATIVE.
 // Entry points: VSMain/PSMain (ocean), VSSky/PSSky (optional background sky).
+// Ship interaction lives in Wake.hlsli.
 
 #define OCEAN_WAVES      48      // must match OceanCPU.h
 #define OCEAN_GEO_WAVES  28      // longest N waves displace geometry; all 48 affect normals
 #define OCEAN_GRID       32.0    // quads per tile edge, must match OceanCPU.h
 #define OCEAN_TAU        6.28318530718
 #define OCEAN_PI         3.14159265359
+// The swap chain is LDR (R8G8B8A8_UNORM), so tonemap here (as the old ocean_*.cso did).
+#ifndef OCEAN_TONEMAP
+#define OCEAN_TONEMAP
+#endif
 
 cbuffer OceanCB : register(b0)
 {
@@ -20,7 +25,16 @@ cbuffer OceanCB : register(b0)
     float4 gCamUp;                                // sky pass only: up * tan(fovY/2)
     float4 gCamForward;                           // sky pass only
     float4 gWaves[OCEAN_WAVES];                   // kx, kz, amplitude, phase (longest first)
+    // MERIDIAN wake block: mirrors ocean::OceanCB in OceanCPU.h.
+    float4 gShipPose;      // camera-relative ship X, Z | sin(heading), cos(heading)
+    float4 gShipMotion;    // signed speed m/s | wavelength m | path node count | wave amplitude
+    float4 gWakeBounds;    // camera-relative min X, min Z, max X, max Z
+    float4 gWakeParams;    // x = enabled
+    float4 gWakeA[32];     // camera-relative X, Z | path distance m | wave amplitude
+    float4 gWakeB[32];     // turbulence strength | wash half width m
 };
+
+#include "Wake.hlsli"
 
 struct VSIn
 {
@@ -62,6 +76,14 @@ VSOut VSMain(VSIn v)
         sincos(dot(w.xy, wp) + w.w, s, c);
         disp.xz -= (w.xy / k) * (gChoppiness * w.z * fade * s);
         disp.y  += w.z * fade * c;
+    }
+
+    // Ship waves are placed at the displaced position so they stay on the hull.
+    float2 at = xz + disp.xz;
+    if (WakeInBounds(at))
+    {
+        float geo = saturate(12.0 / (2.0 * spacing) - 1.0);
+        if (geo > 0.0) disp.y += geo * WakeHeight(at, FindTrack(at));
     }
 
     VSOut o;
@@ -139,6 +161,20 @@ float4 PSMain(VSOut p) : SV_Target
         height += w.z * fade * c;
     }
 
+    // Ship waves: add their slope and height before the normal is built.
+    float2 ship = 0.0;      // x = foam, y = entrained air
+    float footprint = max(length(dpx), length(dpy));
+    if (WakeInBounds(p.relPos.xz))
+    {
+        WakeTrack track = FindTrack(p.relPos.xz);
+        float h = WakeHeight(p.relPos.xz, track);
+        float resolve = saturate(2.0 - footprint / 3.0);
+        if (resolve > 0.0)
+            slope += WakeSlope(p.relPos.xz, track, h) * resolve;
+        height += h;
+        ship = WakeFoam(p.relPos.xz, track);
+    }
+
     float3 tx = float3(jxx, slope.x, jxz);
     float3 tz = float3(jxz, slope.y, jzz);
     float3 N = normalize(cross(tz, tx));
@@ -186,6 +222,20 @@ float4 PSMain(VSOut p) : SV_Target
     foam *= smoothstep(0.15, 0.85, n1 * 0.6 + n2 * 0.4);
     float3 foamColor = 0.75 * (ambient + gSunColor * 0.25 * (0.3 + 0.7 * NoL));
     color = lerp(color, foamColor, foam);
+
+    // Ship white water: world anchored, so it stays behind as the ship moves on.
+    if (ship.x + ship.y > 0.002)
+    {
+        float2 world = p.relPos.xz + gWaveOrigin;
+        float c1 = lerp(OceanNoise(world * 0.25, 512), 0.5, saturate(footprint * 0.25));
+        float c2 = lerp(OceanNoise(world, 2048), 0.5, saturate(footprint));
+        float c3 = lerp(OceanNoise(world * 4.0, 8192), 0.5, saturate(footprint * 4.0));
+        float grain = c1 * 0.45 + c2 * 0.35 + c3 * 0.20;
+        float3 aerated = gScatterColor * gSunColor * 0.22 + ambient * float3(0.05, 0.16, 0.17);
+        color = lerp(color, aerated, saturate(ship.y * (0.45 + 0.5 * c1)));
+        float white = smoothstep(0.78 - 0.72 * ship.x, 1.02 - 0.55 * ship.x, grain) * saturate(ship.x * 1.6);
+        color = lerp(color, foamColor * (0.9 + 0.25 * c3), white * 0.95);
+    }
 
     // Aerial fog into the horizon colour (also hides the mesh edge)
     float fog = 1.0 - exp(-dist * gFogDensity);

@@ -78,8 +78,8 @@ inline Mesh Load(const std::filesystem::path& file) {
 // dynamics or flooded-compartment simulator.
 struct FloatState {
     double x=330, z=280, headingRad=0.15;
-    // Simple constant-speed travel along the ship's +Z bow direction.
-    // No wake, shaders, steering or propulsion simulation in this integration slice.
+    // Constant-speed travel along the ship's +Z bow direction; negative = astern.
+    // No steering or propulsion simulation yet. Wake effects: MeridianWake.h.
     double speedKnots=12.0, distanceTravelledM=0.0;
     double heave=0, heaveRate=0, pitch=0, pitchRate=0, roll=0, rollRate=0;
     double restHeight=0;
@@ -88,10 +88,11 @@ struct FloatState {
         if(!std::isfinite(dt)||dt<=0.0)return;
         // Keep motion frame-rate independent, while limiting huge movement after a pause.
         const double travelDt=std::min(dt,0.25);
-        const double distance=std::max(0.0,speedKnots)*(1852.0/3600.0)*travelDt;
+        const double knots=std::isfinite(speedKnots)?speedKnots:0.0;
+        const double distance=knots*(1852.0/3600.0)*travelDt;
         x+=std::sin(headingRad)*distance;
         z+=std::cos(headingRad)*distance;
-        distanceTravelledM+=distance;
+        distanceTravelledM+=std::abs(distance);
         dt=std::min(travelDt,1.0/20.0);
         const double halfLength=98.0, halfBeam=12.2;
         auto water=[&](double lx,double lz){

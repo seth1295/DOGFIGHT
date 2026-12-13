@@ -54,6 +54,12 @@ target_include_directories(DogfightMeridianAssetTests PRIVATE "${CMAKE_CURRENT_S
 add_test(NAME DogfightMeridianAsset
     COMMAND DogfightMeridianAssetTests
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/ships/meridian/meridian.shipmesh")
+# Wake history, spray, wet hull and hull-outline checks (no GPU needed).
+add_executable(DogfightMeridianWakeTests src/ships/MeridianWakeTests.cpp)
+target_include_directories(DogfightMeridianWakeTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME DogfightMeridianWake
+    COMMAND DogfightMeridianWakeTests
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/ships/meridian/meridian.shipmesh")
 # F3 ship orbit camera is separately unit-tested without the DX12 renderer.
 add_executable(DogfightMeridianOrbitTests src/ships/MeridianOrbitCameraTests.cpp)
 target_include_directories(DogfightMeridianOrbitTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

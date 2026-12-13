@@ -15,6 +15,7 @@ constexpr float  kLeafSize = 16.0f;    // finest tile (0.5 m vertex spacing)
 constexpr float  kRootSize = 8192.0f;  // coarsest tile
 constexpr float  kLodRange = 4.0f;     // split if distance < kLodRange * size (shader assumes 4)
 constexpr double kTau      = 6.283185307179586;
+constexpr int    kWakeNodes = 32;      // WAKE_NODES in Wake.hlsli
 
 struct Float4 { float x, y, z, w; };
 
@@ -28,8 +29,16 @@ struct OceanCB {
     float  waveOrigin[2];  float foamThreshold; float foamStrength;
     Float4 camRight, camUp, camForward;
     Float4 waves[kWaves];
+    // MERIDIAN wake, filled by meridian::WakeSim::FillOcean. All zero = no ship effects.
+    Float4 shipPose;                 // camera-relative X, Z | sin(heading), cos(heading)
+    Float4 shipMotion;               // signed speed | wavelength | node count | wave amplitude
+    Float4 wakeBounds;               // camera-relative min X, min Z, max X, max Z
+    Float4 wakeParams;               // x = enabled
+    Float4 wakeA[kWakeNodes];        // camera-relative X, Z | path distance | wave amplitude
+    Float4 wakeB[kWakeNodes];        // turbulence strength | wash half width
 };
-static_assert(sizeof(OceanCB) == 64 + 64 + 16 + 48 + kWaves * 16, "cbuffer layout mismatch");
+static_assert(sizeof(OceanCB) == 64 + 64 + 16 + 48 + kWaves * 16 + 64 + kWakeNodes * 32,
+              "cbuffer layout mismatch");
 
 struct Wave { double kx, kz, amp, omega, phase; };
 
