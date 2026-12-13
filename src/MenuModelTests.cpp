@@ -76,5 +76,15 @@ click(m,s,1);click(m,s,50);assert(m.playSetup.team==Team::Blue);click(m,s,55);as
 assert(StationaryAltitudeMetres==1524.0);
 for(int i=0;i<=360;++i)for(float p:{-1.55f,-.24f,0.f,.24f,1.55f}){float y=i*3.14159265358979323846f/180.f;auto o=orbitOffset(y,p);assert(std::abs(std::sqrt(o.x*o.x+o.y*o.y+o.z*o.z)-26.0)<.00001);assert(std::abs(o.x+26*std::cos(p)*std::sin(y))<.00001);assert(std::abs(o.y+26*std::sin(p))<.00001);assert(std::abs(o.z+26*std::cos(p)*std::cos(y))<.00001);}
 assert(orbitOffset(0,0).z<0&&orbitOffset(3.14159265f,0).z>0);
+// Chase zoom is bidirectional, bounded, and maintains the aircraft as the orbit target.
+assert(chaseRadiusAfterWheel(26.0,0.0f)==26.0);
+assert(chaseRadiusAfterWheel(26.0,1.0f)<26.0);
+assert(chaseRadiusAfterWheel(26.0,-1.0f)>26.0);
+assert(chaseRadiusAfterWheel(7.0,12.0f)==7.0);
+assert(chaseRadiusAfterWheel(400.0,-12.0f)==400.0);
+const auto closeOrbit=orbitOffset(.8f,-.24f,chaseRadiusAfterWheel(26.0,2.0f));
+const auto farOrbit=orbitOffset(.8f,-.24f,chaseRadiusAfterWheel(26.0,-2.0f));
+assert(std::sqrt(closeOrbit.x*closeOrbit.x+closeOrbit.y*closeOrbit.y+closeOrbit.z*closeOrbit.z)<26.0);
+assert(std::sqrt(farOrbit.x*farOrbit.x+farOrbit.y*farOrbit.y+farOrbit.z*farOrbit.z)>26.0);
 click(m,s,1);click(m,s,52);m.back();assert(m.page==Page::Home&&!m.situationOpen);assert(m.cfg.fov==65&&m.cfg.cap==30&&m.cfg.bindings["device1"][ThrottleAxis].invert);std::cout<<"Menu navigation, graphics/audio state, keyboard/button/hat/axis capture, conflicts, invert, persistence, layout bounds: PASS\n";
 }

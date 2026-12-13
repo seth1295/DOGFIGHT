@@ -22,6 +22,11 @@ struct CameraOffset { double x,y,z; };
 inline CameraOffset orbitOffset(float yaw,float pitch,double radius=26.0){
     return {-radius*std::cos(pitch)*std::sin(yaw),-radius*std::sin(pitch),-radius*std::cos(pitch)*std::cos(yaw)};
 }
+// Mouse-wheel dolly for either jet's chase view, in aircraft-space metres.
+// Positive wheel input brings the camera closer; ship orbit uses its own zoom.
+inline double chaseRadiusAfterWheel(double radius,float wheelNotches){
+    return std::clamp(radius*std::pow(0.82,static_cast<double>(wheelNotches)),7.0,400.0);
+}
 struct PlaySetup {
     Team team=Team::Unselected;
     std::string situationId;

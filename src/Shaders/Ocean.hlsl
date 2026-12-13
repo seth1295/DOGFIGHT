@@ -238,15 +238,18 @@ float4 PSMain(VSOut p) : SV_Target
         color = lerp(color, foamColor * (0.9 + 0.25 * c3), white * 0.95);
     }
 
-    // Preserve the near-field water colour and wake. Only the distant water
-    // dissolves into the exact SAME display-space sky as the background pass.
-    // Blending after ocean tone mapping avoids a gamma/tonemap seam.
+    // Keep visible water shaded as water regardless of aircraft altitude.
+    // The old 10-80 km distance fade turned most of the ocean into flat sky
+    // at high altitude. Limit matching to a thin ANGULAR strip at the horizon.
+    // Blend display-space colours to preserve the seamless sky/ocean join.
     float fog = 1.0 - exp(-dist * gFogDensity);
     float3 horizonDir = normalize(float3(-V.x, 0.0, -V.z) + float3(0.0, 1e-4, 0.0));
     color = lerp(color, OceanSky(horizonDir), fog);
     float3 waterDisplay = OceanOutput(color);
-    float horizonFade = smoothstep(10000.0, 80000.0, dist);
-    float3 skyDisplay = HorizonAtmosphere(normalize(p.relPos), gSunDir, gSunColor);
+    float3 viewRay = normalize(p.relPos);
+    float belowHorizon = saturate(-viewRay.y);
+    float horizonFade = 1.0 - smoothstep(0.0015, 0.013, belowHorizon);
+    float3 skyDisplay = HorizonAtmosphere(viewRay, gSunDir, gSunColor);
     return float4(lerp(waterDisplay, skyDisplay, horizonFade), 1.0);
 }
 

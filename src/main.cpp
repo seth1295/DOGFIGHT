@@ -569,6 +569,7 @@ int main() {
     float yaw = 0.0f;
     float pitch = -0.24f;
     bool showcaseCockpit=false;
+    double chaseRadius=26.0; // Wheel-adjustable distance for both jets' chase cameras.
     int showcaseJet=0; // Set only when a menu session starts.
     dogflight::Dynamics flight;
     dogflight::State flightState;
@@ -694,6 +695,7 @@ int main() {
             showcaseJet=menu.playSetup.team==dogui::Team::Red?1:0;
             showcaseCockpit=false;
             shipCamera=false;
+            chaseRadius=26.0;
             shipOrbit.Reset();
             throttleChannels=dogui::ThrottleChannels{};
             flight.Reset(flightAssetRoot,showcaseJet);
@@ -757,6 +759,9 @@ int main() {
                 shipOrbit.Zoom(inputBackend.mouseWheelNotches);
                 shipOrbit.Pan(inputBackend.mousePanDX,inputBackend.mousePanDY);
             }
+        }else if(!showcaseCockpit && inputBackend.mouseWheelNotches != 0.0f){
+            // Chase zoom only: retain distance when switching to cockpit/ship view.
+            chaseRadius=dogui::chaseRadiusAfterWheel(chaseRadius,inputBackend.mouseWheelNotches);
         }
         // One CSV row uses this exact frame's focused keyboard snapshot, FCS command,
         // and post-step JSBSim state: no global keyboard capture or synthetic inputs.
@@ -788,7 +793,7 @@ int main() {
             camY=targetY+XMVectorGetY(pilot);
             camZ=targetZ+XMVectorGetZ(pilot);
         }else{
-            const auto offset=dogui::orbitOffset(yaw,pitch);
+            const auto offset=dogui::orbitOffset(yaw,pitch,chaseRadius);
             camX=targetX+offset.x;camY=targetY+offset.y;camZ=targetZ+offset.z;
         }
         const auto boatView=shipOrbit.Calculate(shipState);
@@ -907,9 +912,9 @@ int main() {
         std::snprintf(line,sizeof(line),"LOAD: %.2f G",flightState.loadFactorG);
         PushHudText(hudVerts,22.f,154.f,2.f,line,.7f,.9f,1.f);
         if(shipRenderer.Ready()){
-            std::snprintf(line,sizeof(line),shipCamera
-                ? "F3 AIRCRAFT  RMB ORBIT  WHEEL ZOOM  MMB PAN  HOME RESET"
-                : "CLICK/F3: MERIDIAN SHIP VIEW");
+            if(shipCamera)std::snprintf(line,sizeof(line),"F3 AIRCRAFT  RMB ORBIT  WHEEL ZOOM  MMB PAN  HOME RESET");
+            else if(showcaseCockpit)std::snprintf(line,sizeof(line),"CLICK/F3: MERIDIAN SHIP VIEW");
+            else std::snprintf(line,sizeof(line),"CHASE ZOOM: %.0f M  WHEEL IN/OUT  CLICK/F3: SHIP VIEW",chaseRadius);
             PushHudText(hudVerts,22.f,194.f,2.f,line,.45f,.95f,.95f);
         }
 
